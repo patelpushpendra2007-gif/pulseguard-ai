@@ -11,10 +11,19 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import AppNavbar from '@/components/AppNavbar';
+import FamilyTrackLinkButton from '@/components/FamilyTrackLinkButton';
 import LiveMapClient from '@/components/LiveMapClient';
+import GreenCorridorPanel from '@/components/command/GreenCorridorPanel';
 import type { MapMarkerPoint } from '@/components/LiveIncidentMap';
 import { usePortalAccess } from '@/hooks/useSupabaseProfile';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
+import {
+  isDemoIncident,
+  mergeDemoIncidents,
+  readDemoIncidents,
+  subscribeDemoIncidents,
+  updateLocalDemoIncident,
+} from '@/lib/demo/simulation';
 import {
   estimateEtaSeconds,
   formatDistance,
@@ -47,10 +56,17 @@ export default function CommandDeskPortalPage() {
   const [hardwareNodes, setHardwareNodes] = useState<HardwareNode[]>([]);
   const [statusFilter, setStatusFilter] = useState<'ALL' | IncidentStatus>('ALL');
   const [commandError, setCommandError] = useState<string | null>(null);
+  const [corridorIncidentId, setCorridorIncidentId] = useState('');
 
   const loadCommandFeed = useCallback(async () => {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase || !profile) return;
+    if (!profile) return;
+    if (!supabase) {
+      setIncidents(mergeDemoIncidents([], readDemoIncidents()));
+      setResponders([]);
+      setHardwareNodes([]);
+      return;
+    }
 
     const [{ data: incRows, error: incErr }, { data: respRows }, { data: nodeRows }] =
       await Promise.all([
@@ -69,10 +85,12 @@ export default function CommandDeskPortalPage() {
     }
 
     setCommandError(null);
-    setIncidents((incRows as Incident[]) || []);
+    setIncidents(mergeDemoIncidents((incRows as Incident[]) || [], readDemoIncidents()));
     setResponders((respRows as Profile[]) || []);
     setHardwareNodes((nodeRows as HardwareNode[]) || []);
   }, [profile]);
+
+  useEffect(() => subscribeDemoIncidents(() => void loadCommandFeed()), [loadCommandFeed]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -98,23 +116,44 @@ export default function CommandDeskPortalPage() {
 
   const handleLifecycleTransition = async (incident: Incident, targetStatus: IncidentStatus) => {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase) return;
-
     const nowIso = new Date().toISOString();
     const updates: Record<string, unknown> = { status: targetStatus };
-    if (targetStatus === 'DISPATCHED' && !incident.accepted_at) updates.accepted_at = nowIso;
-    if (targetStatus === 'EN_ROUTE') updates.en_route_at = nowIso;
-    if (targetStatus === 'STABILIZED') updates.stabilized_at = nowIso;
+    const localUpdates: Partial<Omit<Incident, 'triage_notes'>> = { status: targetStatus };
+    if (targetStatus === 'DISPATCHED' && !incident.accepted_at) {
+      updates.accepted_at = nowIso;
+      localUpdates.accepted_at = nowIso;
+    }
+    if (targetStatus === 'EN_ROUTE') {
+      updates.en_route_at = nowIso;
+      localUpdates.en_route_at = nowIso;
+    }
+    if (targetStatus === 'STABILIZED') {
+      updates.stabilized_at = nowIso;
+      localUpdates.stabilized_at = nowIso;
+    }
     if (targetStatus === 'CLOSED') {
       updates.closed_at = nowIso;
       updates.ephemeral_key_revoked = true;
       updates.ephemeral_key_revoked_at = nowIso;
+      localUpdates.closed_at = nowIso;
+      localUpdates.ephemeral_key_revoked = true;
+      localUpdates.ephemeral_key_revoked_at = nowIso;
+    }
+
+    if (!supabase) {
+      if (!isDemoIncident(incident)) {
+        setCommandError('Supabase is unavailable; only simulated incidents can be updated locally.');
+        return;
+      }
+      updateLocalDemoIncident(incident.id, localUpdates);
+      return;
     }
 
     const { error } = await supabase.from('incidents').update(updates).eq('id', incident.id);
     if (error) {
       setCommandError(error.message);
     } else {
+      updateLocalDemoIncident(incident.id, localUpdates);
       await loadCommandFeed();
     }
   };
@@ -126,6 +165,9 @@ export default function CommandDeskPortalPage() {
         : incidents.filter((inc) => inc.status === statusFilter),
     [incidents, statusFilter]
   );
+  const openIncidents = incidents.filter((incident) => incident.status !== 'CLOSED');
+  const corridorIncident =
+    openIncidents.find((incident) => incident.id === corridorIncidentId) ?? openIncidents[0] ?? null;
 
   // GeoHash cluster summary derived strictly from real DB incidents
   const geohashClusters = useMemo(() => {
@@ -302,6 +344,31 @@ export default function CommandDeskPortalPage() {
           )}
         </section>
 
+        {corridorIncident && (
+          <section className="space-y-3">
+            {openIncidents.length > 1 && (
+              <label className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                Green corridor incident
+                <select
+                  value={corridorIncident.id}
+                  onChange={(event) => setCorridorIncidentId(event.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"
+                >
+                  {openIncidents.map((incident) => (
+                    <option key={incident.id} value={incident.id}>
+                      {incident.trigger_type} · {incident.geohash} · {incident.id.slice(0, 8)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <GreenCorridorPanel
+              key={`${corridorIncident.id}:${corridorIncident.updated_at}`}
+              incident={corridorIncident}
+            />
+          </section>
+        )}
+
         {/* Live Map & GeoHash Clusters */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <section className="rounded-2xl border border-slate-800 bg-[#0B1120] p-5 lg:col-span-8">
@@ -418,6 +485,11 @@ export default function CommandDeskPortalPage() {
                           >
                             {inc.status}
                           </span>
+                          {isDemoIncident(inc) && (
+                            <span className="rounded border border-amber-500/40 bg-amber-950/30 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-200">
+                              SIMULATED DEMO
+                            </span>
+                          )}
                           <span className="font-mono text-xs font-bold text-white">
                             {inc.victim_name}
                           </span>
@@ -450,22 +522,27 @@ export default function CommandDeskPortalPage() {
                         </div>
 
                         <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-[11px]">
-                          <span
-                            className={`inline-flex items-center gap-1 ${
-                              inc.ephemeral_key_revoked ? 'text-slate-400' : 'text-emerald-400'
-                            }`}
-                          >
-                            {inc.ephemeral_key_revoked ? (
-                              <Lock className="h-3 w-3" />
-                            ) : (
-                              <LockOpen className="h-3 w-3" />
-                            )}
-                            {inc.ephemeral_key_revoked
-                              ? `Keys Revoked (${inc.ephemeral_key_revoked_at ? new Date(inc.ephemeral_key_revoked_at).toLocaleTimeString() : 'Closed'})`
-                              : 'Ephemeral ECDH Active'}
-                          </span>
+                          {isDemoIncident(inc) ? (
+                            <span className="text-amber-300">SIMULATED PAYLOAD · no ECDH session</span>
+                          ) : (
+                            <span
+                              className={`inline-flex items-center gap-1 ${
+                                inc.ephemeral_key_revoked ? 'text-slate-400' : 'text-emerald-400'
+                              }`}
+                            >
+                              {inc.ephemeral_key_revoked ? (
+                                <Lock className="h-3 w-3" />
+                              ) : (
+                                <LockOpen className="h-3 w-3" />
+                              )}
+                              {inc.ephemeral_key_revoked
+                                ? `Keys Revoked (${inc.ephemeral_key_revoked_at ? new Date(inc.ephemeral_key_revoked_at).toLocaleTimeString() : 'Closed'})`
+                                : 'Ephemeral ECDH Active'}
+                            </span>
+                          )}
                           <span className="text-cyan-300">
-                            52B Frame: {inc.sms_frame_52b_b64.slice(0, 20)}... ({inc.sms_frame_52b_b64.length} chars)
+                            {isDemoIncident(inc) ? 'Demo frame' : '52B Frame'}:{' '}
+                            {inc.sms_frame_52b_b64.slice(0, 20)}... ({inc.sms_frame_52b_b64.length} chars)
                           </span>
                           <span className="inline-flex items-center gap-1 text-slate-400">
                             <CheckCircle2 className="h-3 w-3 text-emerald-400" />
@@ -474,7 +551,8 @@ export default function CommandDeskPortalPage() {
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <FamilyTrackLinkButton incidentId={inc.id} compact />
                         {NEXT_STATUS_OPTIONS[inc.status].map((nextSt) => (
                           <button
                             key={nextSt}

@@ -17,6 +17,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import ComplianceModal from '@/components/ComplianceModal';
+import DemoSimulatorControl from '@/components/DemoSimulatorControl';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import type { Profile } from '@/types/pulseguard';
 
@@ -116,6 +117,7 @@ export default function AppNavbar({ profile }: AppNavbarProps) {
 
           {profile ? (
             <div className="flex items-center gap-2">
+              <DemoSimulatorControl profile={profile} />
               <button
                 type="button"
                 onClick={() => setPrivacyCenterOpen(true)}

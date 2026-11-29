@@ -27,6 +27,13 @@ import { usePortalAccess } from '@/hooks/useSupabaseProfile';
 import { useDrivingRoute } from '@/hooks/useDrivingRoute';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import {
+  isDemoIncident,
+  mergeDemoIncidents,
+  readDemoIncidents,
+  subscribeDemoIncidents,
+  updateLocalDemoIncident,
+} from '@/lib/demo/simulation';
+import {
   encodeGeoHash,
   estimateEtaSeconds,
   formatDistance,
@@ -111,7 +118,12 @@ export default function ResponderPortalPage() {
 
   const loadMeshData = useCallback(async () => {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase || !profile) return;
+    if (!profile) return;
+    if (!supabase) {
+      setIncidents(mergeDemoIncidents([], readDemoIncidents()));
+      setPulseBoxes([]);
+      return;
+    }
 
     const [{ data: incData }, { data: pbData }, { data: closedData }] = await Promise.all([
       supabase
@@ -133,7 +145,7 @@ export default function ResponderPortalPage() {
         .limit(1),
     ]);
 
-    const rows = (incData as Incident[]) || [];
+    const rows = mergeDemoIncidents((incData as Incident[]) || [], readDemoIncidents());
     if (!hasLoadedIncidentSnapshotRef.current) {
       rows
         .filter((incident) => incident.status === 'ACTIVE')
@@ -151,6 +163,8 @@ export default function ResponderPortalPage() {
     setRecentlyClosedIncident((closedData?.[0] as Incident | undefined) ?? null);
     setPulseBoxes((pbData as HardwareNode[]) || []);
   }, [profile, playAlertChime]);
+
+  useEffect(() => subscribeDemoIncidents(() => void loadMeshData()), [loadMeshData]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -347,6 +361,17 @@ export default function ResponderPortalPage() {
       return;
     }
 
+    updateLocalDemoIncident(incident.id, {
+      status: 'DISPATCHED',
+      responder_id: profile.id,
+      responder_name: profile.full_name,
+      responder_tier: profile.responder_tier,
+      responder_credential_id: credentialId,
+      responder_lat: responderCoords?.lat ?? profile.current_lat,
+      responder_lng: responderCoords?.lng ?? profile.current_lng,
+      responder_updated_at: nowIso,
+      accepted_at: nowIso,
+    });
     setActionNotice(
       'Dispatch accepted and assigned to your responder account.'
     );
@@ -372,6 +397,21 @@ export default function ResponderPortalPage() {
       setActionNotice(error.message);
       return;
     }
+    updateLocalDemoIncident(incident.id, {
+      status: nextStatus,
+      en_route_at:
+        typeof updates.en_route_at === 'string' ? updates.en_route_at : incident.en_route_at,
+      stabilized_at:
+        typeof updates.stabilized_at === 'string'
+          ? updates.stabilized_at
+          : incident.stabilized_at,
+      closed_at: typeof updates.closed_at === 'string' ? updates.closed_at : incident.closed_at,
+      ephemeral_key_revoked: nextStatus === 'CLOSED' || incident.ephemeral_key_revoked,
+      ephemeral_key_revoked_at:
+        typeof updates.ephemeral_key_revoked_at === 'string'
+          ? updates.ephemeral_key_revoked_at
+          : incident.ephemeral_key_revoked_at,
+    });
     if (nextStatus === 'CLOSED') {
       setTriageGuidance(null);
       setActionNotice('Incident closed and ephemeral E2EE keys revoked.');
@@ -878,6 +918,11 @@ export default function ResponderPortalPage() {
                       <span className="rounded bg-red-600 px-2 py-0.5 font-mono text-[10px] font-bold text-white">
                         {incident.trigger_type}
                       </span>
+                      {isDemoIncident(incident) && (
+                        <span className="ml-1 rounded border border-amber-500/40 bg-amber-950/30 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-200">
+                          SIMULATED DEMO
+                        </span>
+                      )}
                       <h3 className="mt-1.5 text-sm font-bold text-white">{incident.victim_name}</h3>
                     </div>
                     {distM !== null && (

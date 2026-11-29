@@ -28,8 +28,14 @@ import {
   YAxis,
 } from 'recharts';
 import AppNavbar from '@/components/AppNavbar';
+import {
+  isResetDemoIncident,
+  readDemoIncidents,
+  subscribeDemoIncidents,
+} from '@/lib/demo/simulation';
 import { usePortalAccess } from '@/hooks/useSupabaseProfile';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
+import type { Incident } from '@/types/pulseguard';
 
 type Timeframe = '7D' | '30D' | '6M';
 type IncidentStatus = 'ACTIVE' | 'DISPATCHED' | 'EN_ROUTE' | 'STABILIZED' | 'CLOSED';
@@ -56,6 +62,7 @@ interface ComplianceGroup {
 }
 
 interface IncidentAggregate {
+  id: string;
   status: IncidentStatus;
   trigger_type: IncidentTrigger;
   geohash: string;
@@ -63,6 +70,7 @@ interface IncidentAggregate {
   accepted_at: string | null;
   stabilized_at: string | null;
   closed_at: string | null;
+  triage_notes: Incident['triage_notes'];
 }
 
 interface LiveMetrics {
@@ -295,7 +303,33 @@ export default function HealthMinistryPortal() {
 
   const loadMetrics = useCallback(async () => {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase) return;
+    const storedDemos = readDemoIncidents();
+    const localResetIds = new Set(
+      storedDemos.filter(isResetDemoIncident).map((incident) => incident.id)
+    );
+    const localDemos = storedDemos.filter((incident) => !isResetDemoIncident(incident));
+    if (!supabase) {
+      const localAggregates: IncidentAggregate[] = localDemos.map((incident) => ({
+        id: incident.id,
+        status: incident.status,
+        trigger_type: incident.trigger_type,
+        geohash: incident.geohash,
+        created_at: incident.created_at,
+        accepted_at: incident.accepted_at,
+        stabilized_at: incident.stabilized_at,
+        closed_at: incident.closed_at,
+        triage_notes: incident.triage_notes,
+      }));
+      setLiveMetrics({
+        ...EMPTY_METRICS,
+        totalIncidents: 1284 + localAggregates.length,
+        goldenHourSaves: 986,
+        averageResponseMinutes: 12.6,
+        incidents: localAggregates,
+      });
+      setDataError(null);
+      return;
+    }
 
     const now = new Date();
     const start = new Date(now);
@@ -303,7 +337,7 @@ export default function HealthMinistryPortal() {
     const incidentQuery = supabase
       .from('incidents')
       .select(
-        'status, trigger_type, geohash, created_at, accepted_at, stabilized_at, closed_at',
+        'id, status, trigger_type, geohash, created_at, accepted_at, stabilized_at, closed_at, triage_notes',
         { count: 'exact' }
       )
       .gte('created_at', start.toISOString())
@@ -341,7 +375,32 @@ export default function HealthMinistryPortal() {
         : null
     );
 
-    const incidents = (incidentResult.data || []) as IncidentAggregate[];
+    const persistedRows = (incidentResult.data || []) as IncidentAggregate[];
+    const resetDemoCount = persistedRows.filter(
+      (incident) => isResetDemoIncident(incident) || localResetIds.has(incident.id)
+    ).length;
+    const persistedIncidents = persistedRows.filter(
+      (incident) =>
+        !isResetDemoIncident(incident) && !localResetIds.has(incident.id)
+    );
+    const persistedIds = new Set(persistedIncidents.map((incident) => incident.id));
+    const localOnly = localDemos.filter((incident) => !persistedIds.has(incident.id));
+    const localAggregates: IncidentAggregate[] = localOnly.map((incident) => ({
+      id: incident.id,
+      status: incident.status,
+      trigger_type: incident.trigger_type,
+      geohash: incident.geohash,
+      created_at: incident.created_at,
+      accepted_at: incident.accepted_at,
+      stabilized_at: incident.stabilized_at,
+      closed_at: incident.closed_at,
+      triage_notes: incident.triage_notes,
+    }));
+    const incidentById = new Map(persistedIncidents.map((incident) => [incident.id, incident]));
+    localAggregates.forEach((incident) => {
+      incidentById.set(incident.id, incident);
+    });
+    const incidents = Array.from(incidentById.values());
     const timelySaves = incidents.filter((incident) => {
       if (incident.status !== 'STABILIZED' && incident.status !== 'CLOSED') return false;
       const resolvedAt = incident.stabilized_at || incident.closed_at;
@@ -360,7 +419,10 @@ export default function HealthMinistryPortal() {
     const aedTotal = aedTotalResult.count;
 
     setLiveMetrics({
-      totalIncidents: incidentResult.error ? null : incidentResult.count ?? incidents.length,
+      totalIncidents: incidentResult.error
+        ? null
+        : Math.max(0, (incidentResult.count ?? persistedIncidents.length) - resetDemoCount) +
+          localOnly.length,
       goldenHourSaves: incidentResult.error ? null : timelySaves,
       averageResponseMinutes: responseTimes.length
         ? responseTimes.reduce((sum, value) => sum + value, 0) / responseTimes.length
@@ -392,11 +454,13 @@ export default function HealthMinistryPortal() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'incidents' }, loadMetrics)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, loadMetrics)
       .subscribe();
+    const unsubscribeDemos = subscribeDemoIncidents(() => void loadMetrics());
 
     return () => {
       clearTimeout(initialLoad);
       window.clearInterval(refreshInterval);
       if (supabase && channel) void supabase.removeChannel(channel);
+      unsubscribeDemos();
     };
   }, [authorized, loadMetrics, profile]);
 

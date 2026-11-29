@@ -16,6 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import AppNavbar from '@/components/AppNavbar';
+import FamilyTrackLinkButton from '@/components/FamilyTrackLinkButton';
 import EmergencyTriageCard from '@/components/EmergencyTriageCard';
 import IncidentStatusStepper, {
   type IncidentTimelineData,
@@ -49,6 +50,13 @@ import {
   haversineMeters,
 } from '@/lib/geohash';
 import { enqueueOfflineSos } from '@/lib/offline/outbox';
+import {
+  isDemoIncident,
+  isResetDemoIncident,
+  readDemoIncidents,
+  subscribeDemoIncidents,
+  updateLocalDemoIncident,
+} from '@/lib/demo/simulation';
 import type {
   BloodGroup,
   HardwareNode,
@@ -242,7 +250,32 @@ export default function CitizenPortalPage() {
   // Load user's active incident + PulseBox AEDs + subscribe to Supabase Realtime
   const loadOperationalState = useCallback(async () => {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase || !profile) return;
+    if (!profile) return;
+    const storedDemos = readDemoIncidents();
+    const locallyResetIds = new Set(
+      storedDemos.filter(isResetDemoIncident).map((incident) => incident.id)
+    );
+    const localDemo = storedDemos.find(
+      (incident) =>
+        incident.ownerId === profile.id &&
+        incident.status !== 'CLOSED' &&
+        !isResetDemoIncident(incident)
+    );
+    if (!supabase) {
+      setActiveIncident(localDemo ?? null);
+      if (localDemo) {
+        setPowerState('CODE_BLUE_ACTIVE');
+        setLatest52BFrame(localDemo.sms_frame_52b_b64);
+        setLatestPayloadHash(localDemo.payload_sha256);
+      } else {
+        setPowerState((current) =>
+          current === 'CODE_BLUE_ACTIVE' ? 'ARMED_VIGILANT' : current
+        );
+        setLatest52BFrame(null);
+        setLatestPayloadHash(null);
+      }
+      return;
+    }
 
     const [{ data: incRows }, { data: closedRows }, { data: aedRows }] = await Promise.all([
       supabase
@@ -268,7 +301,13 @@ export default function CitizenPortalPage() {
         .eq('status', 'ONLINE'),
     ]);
 
-    const currentInc = (incRows?.[0] as Incident | undefined) ?? null;
+    const persistedCurrent = incRows?.[0] as Incident | undefined;
+    const currentInc =
+      (persistedCurrent && !locallyResetIds.has(persistedCurrent.id)
+        ? persistedCurrent
+        : undefined) ??
+      localDemo ??
+      null;
     setActiveIncident(currentInc);
     const closedIncident = closedRows?.[0] as IncidentTimelineInput | undefined;
     setRecentlyClosedIncident(
@@ -286,6 +325,8 @@ export default function CitizenPortalPage() {
     }
     setPulseBoxes((aedRows as HardwareNode[]) || []);
   }, [powerState, profile]);
+
+  useEffect(() => subscribeDemoIncidents(() => void loadOperationalState()), [loadOperationalState]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -628,6 +669,12 @@ export default function CitizenPortalPage() {
       setDispatchNotice(error.message);
       return;
     }
+    updateLocalDemoIncident(activeIncident.id, {
+      status: 'CLOSED',
+      closed_at: nowIso,
+      ephemeral_key_revoked: true,
+      ephemeral_key_revoked_at: nowIso,
+    });
 
     // Zero out in-memory session key handle
     ephemeralSessionRef.current = null;
@@ -1335,6 +1382,11 @@ export default function CitizenPortalPage() {
                   <span className="h-2.5 w-2.5 animate-ping rounded-full bg-red-500" />
                   ACTIVE CODE BLUE · STATUS: {activeIncident.status}
                 </div>
+                {isDemoIncident(activeIncident) && (
+                  <p className="mt-1 inline-flex rounded border border-amber-500/40 bg-amber-950/30 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-200">
+                    SIMULATED DEMO · NO EMERGENCY ALERT WAS SENT
+                  </p>
+                )}
                 <h2 className="mt-1 text-lg font-bold text-white">
                   {activeIncident.responder_name
                     ? `Responder Assigned: ${activeIncident.responder_name} (${activeIncident.responder_tier})`
@@ -1365,6 +1417,7 @@ export default function CitizenPortalPage() {
                 <XCircle className="h-4 w-4" />
                 Mark Safe / Close &amp; Revoke Keys
               </button>
+              <FamilyTrackLinkButton incidentId={activeIncident.id} />
             </div>
           </section>
         )}
