@@ -17,6 +17,8 @@ import {
   VolumeX,
 } from 'lucide-react';
 import AppNavbar from '@/components/AppNavbar';
+import HospitalHandoverCard from '@/components/responder/HospitalHandoverCard';
+import GoodSamaritanCertificate from '@/components/responder/GoodSamaritanCertificate';
 import EmergencyTriageCard from '@/components/EmergencyTriageCard';
 import IncidentStatusStepper from '@/components/IncidentStatusStepper';
 import LiveMapClient from '@/components/LiveMapClient';
@@ -227,6 +229,13 @@ export default function ResponderPortalPage() {
     (assignedDistanceM !== null ? estimateEtaSeconds(assignedDistanceM) : null);
 
   const displayedTriageGuidance = triageGuidance ?? activeAssignedIncident?.triage_notes ?? null;
+  const certificateIncident = activeAssignedIncident ?? recentlyClosedIncident;
+  const credentialOnFile =
+    profile?.responder_tier === 'TIER_A_NMC'
+      ? Boolean(profile.nmc_registration_id)
+      : profile?.responder_tier === 'TIER_B_BLS'
+        ? Boolean(profile.bls_certification_id)
+        : false;
 
   // Real GPS Watch streaming to Supabase profile & active assigned incident
   useEffect(() => {
@@ -708,6 +717,12 @@ export default function ResponderPortalPage() {
               </div>
             </div>
 
+            <HospitalHandoverCard
+              incident={activeAssignedIncident}
+              etaLabel={assignedEtaSeconds === null ? null : formatEta(assignedEtaSeconds)}
+              severity={displayedTriageGuidance?.urgencyLevel ?? null}
+            />
+
             {/* Incident handover record */}
             <div className="rounded-xl border border-emerald-500/30 bg-[#05080F] p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -813,6 +828,16 @@ export default function ResponderPortalPage() {
               )}
             </div>
           </section>
+        )}
+
+        {certificateIncident && profile && (
+          <GoodSamaritanCertificate
+            key={certificateIncident.id}
+            incident={certificateIncident}
+            responderName={profile.full_name}
+            responderTier={profile.responder_tier}
+            credentialVerified={credentialOnFile}
+          />
         )}
 
         {emergencyTriageIncident && (

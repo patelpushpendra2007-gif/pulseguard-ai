@@ -4,6 +4,10 @@ import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, ShieldCheck, X } from 'lucide-react';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { eraseOfflineOutboxLocal } from '@/lib/offline/outbox';
+import {
+  LOCAL_DATA_ERASED_EVENT,
+  MEDICAL_QR_PROFILE_STORAGE_KEY,
+} from '@/lib/privacy/localMedicalProfile';
 import type { Profile } from '@/types/pulseguard';
 
 interface ComplianceModalProps {
@@ -28,6 +32,17 @@ export default function ComplianceModal({ profile, onClose }: ComplianceModalPro
       } catch (reason) {
         localEraseError =
           reason instanceof Error ? reason.message : 'Local offline data could not be erased.';
+      }
+      try {
+        window.localStorage.removeItem(MEDICAL_QR_PROFILE_STORAGE_KEY);
+        window.dispatchEvent(new Event(LOCAL_DATA_ERASED_EVENT));
+      } catch (reason) {
+        localEraseError = [
+          localEraseError,
+          reason instanceof Error ? reason.message : 'Local medical-card data could not be erased.',
+        ]
+          .filter(Boolean)
+          .join(' ');
       }
 
       const supabase = getSupabaseBrowserClient();
@@ -95,7 +110,7 @@ export default function ComplianceModal({ profile, onClose }: ComplianceModalPro
       setMessage(
         localEraseError
           ? `Consent was withdrawn. Local queue cleanup needs attention: ${localEraseError}`
-          : 'Consent was withdrawn and the local offline SOS queue was erased. Server incident records and audit history are retained.'
+          : 'Consent was withdrawn; the local offline SOS queue and medical-card fallback were erased. Server profile, incident, and audit records are retained.'
       );
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Privacy action could not be completed.');
@@ -151,8 +166,9 @@ export default function ComplianceModal({ profile, onClose }: ComplianceModalPro
           </p>
           <p>
             You can withdraw consent and clear the local offline SOS queue below. This does not
-            cancel an active emergency or erase server-side incident and audit records. Clearing
-            the queue also removes any unsent offline SOS packets.
+            cancel an active emergency or erase server-side profile, incident, or audit records.
+            The action also clears the locally saved medical-card fallback and any unsent offline
+            SOS packets.
           </p>
         </div>
 

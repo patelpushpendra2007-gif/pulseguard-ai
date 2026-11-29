@@ -30,6 +30,9 @@ import BiometricCrashPanel, {
 } from '@/components/citizen/BiometricCrashPanel';
 import BleRelayConsole from '@/components/citizen/BleRelayConsole';
 import OfflineSmsFallback from '@/components/citizen/OfflineSmsFallback';
+import MedicalQrCard, {
+  type MedicalQrProfileValues,
+} from '@/components/citizen/MedicalQrCard';
 import { usePortalAccess } from '@/hooks/useSupabaseProfile';
 import { useDrivingRoute } from '@/hooks/useDrivingRoute';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
@@ -750,6 +753,34 @@ export default function CitizenPortalPage() {
     }
   };
 
+  const handleSaveQrMedicalProfile = async (values: MedicalQrProfileValues) => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !profile) {
+      throw new Error('Sign in to sync this medical profile to your PulseGuard account.');
+    }
+
+    const { error } = await supabase
+      .from('profiles')
+      .update({
+        blood_group: values.bloodGroup || null,
+        allergies: values.allergies.trim() || null,
+        medical_conditions: values.chronicConditions.trim() || null,
+        emergency_contact_phone: values.icePhone.trim() || null,
+      })
+      .eq('id', profile.id);
+
+    if (error) throw new Error(error.message);
+
+    setProfileEdits((current) => ({
+      ...current,
+      bloodGroup: values.bloodGroup,
+      allergies: values.allergies,
+      medicalConditions: values.chronicConditions,
+      emPhone: values.icePhone,
+    }));
+    await refreshProfile();
+  };
+
   const handleSaveSafewordHash = async (hashHex: string, wordCount: number) => {
     const supabase = getSupabaseBrowserClient();
     if (!supabase || !profile) return;
@@ -1146,6 +1177,16 @@ export default function CitizenPortalPage() {
               Edit Medical ID
             </button>
           </section>
+        )}
+
+        {profile && (
+          <MedicalQrCard
+            bloodGroup={bloodGroup || null}
+            allergies={allergies || null}
+            chronicConditions={medicalConditions || null}
+            icePhone={emPhone || null}
+            onSave={handleSaveQrMedicalProfile}
+          />
         )}
 
         {medicalIdOpen && profile && (
