@@ -79,7 +79,8 @@ export function isDemoIncident(incident: { triage_notes?: unknown | null }): boo
   const notes = incident.triage_notes;
   return (
     Boolean(notes && typeof notes === 'object') &&
-    (notes as Record<string, unknown>).demoSession === DEMO_SESSION_MARKER
+    ((notes as Record<string, unknown>).demoSession === DEMO_SESSION_MARKER ||
+      (notes as Record<string, unknown>).model === 'DEMO_PREVIEW')
   );
 }
 

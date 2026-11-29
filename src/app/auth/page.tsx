@@ -4,8 +4,10 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ShieldCheck, Lock, UserPlus, LogIn, AlertCircle, CheckCircle2 } from 'lucide-react';
 import AppNavbar from '@/components/AppNavbar';
+import DemoEvaluatorToggle from '@/components/DemoEvaluatorToggle';
 import { useSupabaseProfile } from '@/hooks/useSupabaseProfile';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
+import { setDemoEvaluatorEnabled } from '@/lib/demo/evaluatorMode';
 import type { ResponderTier, UserRole } from '@/types/pulseguard';
 
 const ROLE_DEFAULT_ROUTE: Record<UserRole, string> = {
@@ -32,6 +34,7 @@ export default function AuthPage() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const isEvaluatorRole = role === 'dispatcher' || role === 'admin';
 
   useEffect(() => {
     if (profile) {
@@ -43,6 +46,12 @@ export default function AuthPage() {
     e.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
+
+    if (mode === 'signup' && isEvaluatorRole) {
+      setDemoEvaluatorEnabled(true);
+      router.push(ROLE_DEFAULT_ROUTE[role]);
+      return;
+    }
 
     const supabase = getSupabaseBrowserClient();
     if (!supabase) {
@@ -126,8 +135,22 @@ export default function AuthPage() {
             {mode === 'signin' ? 'Sign In to PulseGuard AI' : 'Create Authenticated Mesh Identity'}
           </h1>
           <p className="mt-1 text-xs text-slate-400">
-            Account profiles are provisioned by Supabase and protected by PostgreSQL RLS.
+            Account roles are provisioned by Supabase and protected by PostgreSQL RLS. Evaluator
+            previews never change database roles or bypass RLS.
           </p>
+
+          <section className="mt-5 rounded-xl border border-amber-500/30 bg-amber-950/15 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-amber-100">Demo Evaluator Mode</h2>
+                <p className="mt-1 max-w-md text-[11px] leading-4 text-slate-400">
+                  Opens read-only previews for Portals C, D, and E using synthetic fallback data.
+                  Citizen and responder accounts still use their normal authentication and RLS.
+                </p>
+              </div>
+              <DemoEvaluatorToggle onEnabled={() => router.push('/portal/command')} />
+            </div>
+          </section>
 
           {!configured && (
             <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-950/40 p-3.5 text-xs text-amber-200">
@@ -177,17 +200,19 @@ export default function AuthPage() {
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
             {mode === 'signup' && (
               <>
-                <div>
-                  <label className="block text-xs font-medium text-slate-300">Full Legal Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Full name"
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
-                  />
-                </div>
+                {!isEvaluatorRole && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300">Full Legal Name</label>
+                    <input
+                      type="text"
+                      required
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Full name"
+                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
+                    />
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-medium text-slate-300">Operational Role</label>
@@ -198,9 +223,13 @@ export default function AuthPage() {
                   >
                     <option value="citizen">Citizen / Safety Sentinel (Portal A)</option>
                     <option value="responder">Doctor / Nurse / BLS Responder (Portal B)</option>
+                    <option value="dispatcher">Police 112 Dispatcher (Demo Access)</option>
+                    <option value="admin">IoT &amp; DPDP Administrator (Demo Access)</option>
                   </select>
                   <p className="mt-1 text-[11px] text-slate-400">
-                    Police 112 and Hardware/DPDP access is provisioned by an administrator.
+                    {isEvaluatorRole
+                      ? 'This selection only opens a local preview; no dispatcher/admin role is created or granted.'
+                      : 'Production dispatcher and administrator roles remain administrator-provisioned.'}
                   </p>
                 </div>
 
@@ -279,33 +308,44 @@ export default function AuthPage() {
                     </div>
                   </div>
                 )}
+
+                {isEvaluatorRole && (
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 p-3 text-xs text-amber-100">
+                    Preview only. PostgreSQL role CHECK constraints, role-provisioning triggers, and
+                    RLS policies remain unchanged.
+                  </div>
+                )}
               </>
             )}
 
-            <div>
-              <label className="block text-xs font-medium text-slate-300">Email Address</label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@organization.org"
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
-              />
-            </div>
+            {(mode === 'signin' || !isEvaluatorRole) && (
+              <div>
+                <label className="block text-xs font-medium text-slate-300">Email Address</label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@organization.org"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
+                />
+              </div>
+            )}
 
-            <div>
-              <label className="block text-xs font-medium text-slate-300">Password</label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
-              />
-            </div>
+            {(mode === 'signin' || !isEvaluatorRole) && (
+              <div>
+                <label className="block text-xs font-medium text-slate-300">Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
+                />
+              </div>
+            )}
 
             {errorMsg && (
               <div className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-950/40 p-3 text-xs text-red-200">
@@ -323,14 +363,18 @@ export default function AuthPage() {
 
             <button
               type="submit"
-              disabled={submitting || !configured}
+              disabled={submitting || (mode === 'signup' && !isEvaluatorRole && !configured)}
               className="w-full rounded-xl bg-cyan-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitting
                 ? 'Authenticating with Supabase...'
                 : mode === 'signin'
                   ? 'Sign In'
-                  : 'Register & Provision RLS Profile'}
+                  : isEvaluatorRole
+                    ? role === 'dispatcher'
+                      ? 'Open 112 Command Demo'
+                      : 'Open IoT & DPDP Demo'
+                    : 'Register & Provision RLS Profile'}
             </button>
           </form>
         </div>

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Ambulance, Clock3, Hospital, Route, ShieldCheck } from 'lucide-react';
 import { readDemoIncidents } from '@/lib/demo/simulation';
+import { readEvaluatorIncidents } from '@/lib/demo/evaluatorData';
 import { formatDistance, formatEta, haversineMeters, estimateEtaSeconds } from '@/lib/geohash';
 import { getGreenCorridorState } from '@/lib/tracking/greenCorridor';
 import type { IncidentStatus } from '@/types/pulseguard';
@@ -24,7 +25,9 @@ interface ActiveTrackData {
 type TrackData = ActiveTrackData | { state: 'closed' | 'expired' };
 
 function getLocalDemoTrack(id: string): TrackData | null {
-  const incident = readDemoIncidents().find((item) => item.id === id);
+  const incident = [...readDemoIncidents(), ...readEvaluatorIncidents()].find(
+    (item) => item.id === id
+  );
   if (!incident) return null;
   if (incident.status === 'CLOSED') return { state: 'closed' };
 

@@ -17,7 +17,12 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import ComplianceModal from '@/components/ComplianceModal';
+import DemoEvaluatorToggle from '@/components/DemoEvaluatorToggle';
 import DemoSimulatorControl from '@/components/DemoSimulatorControl';
+import {
+  isDemoEvaluatorEnabled,
+  subscribeDemoEvaluatorMode,
+} from '@/lib/demo/evaluatorMode';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import type { Profile } from '@/types/pulseguard';
 
@@ -50,6 +55,11 @@ export default function AppNavbar({ profile }: AppNavbarProps) {
     subscribeOnlineStatus,
     () => navigator.onLine,
     () => true
+  );
+  const demoEvaluatorMode = useSyncExternalStore(
+    subscribeDemoEvaluatorMode,
+    isDemoEvaluatorEnabled,
+    () => false
   );
 
   const handleSignOut = async () => {
@@ -114,10 +124,11 @@ export default function AppNavbar({ profile }: AppNavbarProps) {
             {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
             {isOnline ? 'ONLINE' : 'OFFLINE FAILOVER'}
           </span>
+          <DemoEvaluatorToggle compact />
 
           {profile ? (
             <div className="flex items-center gap-2">
-              <DemoSimulatorControl profile={profile} />
+              {!demoEvaluatorMode && <DemoSimulatorControl profile={profile} />}
               <button
                 type="button"
                 onClick={() => setPrivacyCenterOpen(true)}

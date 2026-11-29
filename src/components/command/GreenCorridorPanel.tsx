@@ -14,9 +14,13 @@ import type { Incident } from '@/types/pulseguard';
 
 interface GreenCorridorPanelProps {
   incident: Incident;
+  localOnly?: boolean;
 }
 
-export default function GreenCorridorPanel({ incident }: GreenCorridorPanelProps) {
+export default function GreenCorridorPanel({
+  incident,
+  localOnly = false,
+}: GreenCorridorPanelProps) {
   const [corridor, setCorridor] = useState<GreenCorridorState>(() =>
     getGreenCorridorState(incident)
   );
@@ -55,7 +59,7 @@ export default function GreenCorridorPanel({ incident }: GreenCorridorPanelProps
       localSaved = true;
       setCorridor(next);
       const supabase = getSupabaseBrowserClient();
-      if (supabase) {
+      if (supabase && !localOnly) {
         const { error } = await supabase
           .from('incidents')
           .update({ triage_notes: mergeGreenCorridorIntoNotes(incident.triage_notes, next) })
@@ -63,7 +67,7 @@ export default function GreenCorridorPanel({ incident }: GreenCorridorPanelProps
         if (error) throw new Error(error.message);
         setNotice('Dispatch update synced to the incident record.');
       } else {
-        setNotice('Dispatch update saved on this device only.');
+        setNotice('Preview update saved on this device only; no agency was contacted.');
       }
     } catch (reason) {
       setNotice(

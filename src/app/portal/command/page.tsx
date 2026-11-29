@@ -11,6 +11,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import AppNavbar from '@/components/AppNavbar';
+import DemoEvaluatorBadge from '@/components/DemoEvaluatorBadge';
 import FamilyTrackLinkButton from '@/components/FamilyTrackLinkButton';
 import LiveMapClient from '@/components/LiveMapClient';
 import GreenCorridorPanel from '@/components/command/GreenCorridorPanel';
@@ -24,6 +25,12 @@ import {
   subscribeDemoIncidents,
   updateLocalDemoIncident,
 } from '@/lib/demo/simulation';
+import {
+  getEvaluatorHardwareNodes,
+  getEvaluatorResponder,
+  readEvaluatorIncidents,
+  updateEvaluatorIncident,
+} from '@/lib/demo/evaluatorData';
 import {
   estimateEtaSeconds,
   formatDistance,
@@ -49,7 +56,13 @@ const NEXT_STATUS_OPTIONS: Record<IncidentStatus, IncidentStatus[]> = {
 };
 
 export default function CommandDeskPortalPage() {
-  const { loading, profile, authorized } = usePortalAccess(['dispatcher', 'admin']);
+  const {
+    loading,
+    profile,
+    authorized,
+    demoEvaluatorAccess,
+    demoEvaluatorMode,
+  } = usePortalAccess(['dispatcher', 'admin']);
 
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [responders, setResponders] = useState<Profile[]>([]);
@@ -57,19 +70,36 @@ export default function CommandDeskPortalPage() {
   const [statusFilter, setStatusFilter] = useState<'ALL' | IncidentStatus>('ALL');
   const [commandError, setCommandError] = useState<string | null>(null);
   const [corridorIncidentId, setCorridorIncidentId] = useState('');
+  const [demoFallbackActive, setDemoFallbackActive] = useState(false);
+
+  const applyEvaluatorData = useCallback((message: string) => {
+    setIncidents(readEvaluatorIncidents());
+    setResponders([getEvaluatorResponder()]);
+    setHardwareNodes(getEvaluatorHardwareNodes());
+    setCommandError(message);
+    setDemoFallbackActive(true);
+  }, []);
 
   const loadCommandFeed = useCallback(async () => {
     const supabase = getSupabaseBrowserClient();
+    if (demoEvaluatorAccess) {
+      applyEvaluatorData('Synthetic preview data only. No Supabase rows are read or changed.');
+      return;
+    }
     if (!profile) return;
     if (!supabase) {
       setIncidents(mergeDemoIncidents([], readDemoIncidents()));
       setResponders([]);
       setHardwareNodes([]);
+      setDemoFallbackActive(false);
       return;
     }
 
-    const [{ data: incRows, error: incErr }, { data: respRows }, { data: nodeRows }] =
-      await Promise.all([
+    const [
+      { data: incRows, error: incErr },
+      { data: respRows, error: responderError },
+      { data: nodeRows, error: nodeError },
+    ] = await Promise.all([
         supabase.from('incidents').select('*').order('created_at', { ascending: false }).limit(100),
         supabase
           .from('profiles')
@@ -79,16 +109,24 @@ export default function CommandDeskPortalPage() {
         supabase.from('hardware_nodes').select('*'),
       ]);
 
-    if (incErr) {
-      setCommandError(incErr.message);
+    const queryError = incErr || responderError || nodeError;
+    if (queryError) {
+      if (demoEvaluatorMode) {
+        applyEvaluatorData(
+          `Live data is restricted (${queryError.message}); showing synthetic preview data.`
+        );
+        return;
+      }
+      setCommandError(queryError.message);
       return;
     }
 
     setCommandError(null);
+    setDemoFallbackActive(false);
     setIncidents(mergeDemoIncidents((incRows as Incident[]) || [], readDemoIncidents()));
     setResponders((respRows as Profile[]) || []);
     setHardwareNodes((nodeRows as HardwareNode[]) || []);
-  }, [profile]);
+  }, [applyEvaluatorData, demoEvaluatorAccess, demoEvaluatorMode, profile]);
 
   useEffect(() => subscribeDemoIncidents(() => void loadCommandFeed()), [loadCommandFeed]);
 
@@ -101,7 +139,7 @@ export default function CommandDeskPortalPage() {
 
   useEffect(() => {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase || !profile) return;
+    if (!supabase || !profile || demoEvaluatorAccess) return;
 
     const channel = supabase
       .channel('command-desk-realtime')
@@ -112,9 +150,26 @@ export default function CommandDeskPortalPage() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [profile, loadCommandFeed]);
+  }, [demoEvaluatorAccess, profile, loadCommandFeed]);
 
   const handleLifecycleTransition = async (incident: Incident, targetStatus: IncidentStatus) => {
+    if (demoEvaluatorAccess || demoFallbackActive) {
+      const timestamp = new Date().toISOString();
+      updateEvaluatorIncident(incident.id, {
+        status: targetStatus,
+        accepted_at:
+          targetStatus === 'DISPATCHED' ? incident.accepted_at || timestamp : incident.accepted_at,
+        en_route_at: targetStatus === 'EN_ROUTE' ? timestamp : incident.en_route_at,
+        stabilized_at: targetStatus === 'STABILIZED' ? timestamp : incident.stabilized_at,
+        closed_at: targetStatus === 'CLOSED' ? timestamp : incident.closed_at,
+        ephemeral_key_revoked: targetStatus === 'CLOSED' || incident.ephemeral_key_revoked,
+        ephemeral_key_revoked_at:
+          targetStatus === 'CLOSED' ? timestamp : incident.ephemeral_key_revoked_at,
+      });
+      setIncidents(readEvaluatorIncidents());
+      return;
+    }
+
     const supabase = getSupabaseBrowserClient();
     const nowIso = new Date().toISOString();
     const updates: Record<string, unknown> = { status: targetStatus };
@@ -317,6 +372,9 @@ export default function CommandDeskPortalPage() {
               <h1 className="mt-1 text-xl font-extrabold text-white sm:text-2xl">
                 Real-Time Emergency Command Map &amp; Encrypted Payload Desk
               </h1>
+              <div className="mt-2">
+                <DemoEvaluatorBadge active={demoEvaluatorAccess || demoFallbackActive} />
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-2 font-mono text-xs">
@@ -365,6 +423,7 @@ export default function CommandDeskPortalPage() {
             <GreenCorridorPanel
               key={`${corridorIncident.id}:${corridorIncident.updated_at}`}
               incident={corridorIncident}
+              localOnly={demoEvaluatorAccess || demoFallbackActive}
             />
           </section>
         )}

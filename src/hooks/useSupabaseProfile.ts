@@ -1,9 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { useRouter } from 'next/navigation';
 import { getSupabaseBrowserClient, isSupabaseClientConfigured } from '@/lib/supabase/client';
+import {
+  isDemoEvaluatorEnabled,
+  subscribeDemoEvaluatorMode,
+} from '@/lib/demo/evaluatorMode';
 import type { Profile, UserRole } from '@/types/pulseguard';
 
 export interface SupabaseProfileState {
@@ -111,16 +115,34 @@ export function usePortalAccess(allowedRole: UserRole | readonly UserRole[]) {
   const state = useSupabaseProfile();
   const allowedRoles = Array.isArray(allowedRole) ? allowedRole : [allowedRole];
   const allowedRoleKey = allowedRoles.join(',');
-  const authorized = Boolean(state.profile && allowedRoles.includes(state.profile.role));
+  const demoEvaluatorMode = useSyncExternalStore(
+    subscribeDemoEvaluatorMode,
+    isDemoEvaluatorEnabled,
+    () => false
+  );
+  const roleAuthorized = Boolean(state.profile && allowedRoles.includes(state.profile.role));
+  const evaluatorCapablePortal = allowedRoles.some(
+    (role) => role === 'dispatcher' || role === 'admin'
+  );
+  const demoEvaluatorAccess = demoEvaluatorMode && evaluatorCapablePortal && !roleAuthorized;
+  const authorized = roleAuthorized || demoEvaluatorAccess;
 
   useEffect(() => {
     if (state.loading) return;
+    if (evaluatorCapablePortal && isDemoEvaluatorEnabled()) return;
     if (!state.profile) {
       router.replace('/auth');
     } else if (!allowedRoleKey.split(',').includes(state.profile.role)) {
       router.replace(ROLE_DEFAULT_ROUTE[state.profile.role]);
     }
-  }, [allowedRoleKey, router, state.loading, state.profile]);
+  }, [
+    allowedRoleKey,
+    demoEvaluatorMode,
+    evaluatorCapablePortal,
+    router,
+    state.loading,
+    state.profile,
+  ]);
 
-  return { ...state, authorized };
+  return { ...state, authorized, demoEvaluatorAccess, demoEvaluatorMode };
 }

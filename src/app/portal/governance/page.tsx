@@ -13,10 +13,15 @@ import {
   Webhook,
 } from 'lucide-react';
 import AppNavbar from '@/components/AppNavbar';
+import DemoEvaluatorBadge from '@/components/DemoEvaluatorBadge';
 import { usePortalAccess } from '@/hooks/useSupabaseProfile';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { encodeGeoHash } from '@/lib/geohash';
 import { clearOfflineOutbox } from '@/lib/offline/outbox';
+import {
+  getEvaluatorConsentLogs,
+  getEvaluatorHardwareNodes,
+} from '@/lib/demo/evaluatorData';
 import type {
   ConsentScope,
   DpdpConsentLog,
@@ -53,10 +58,18 @@ const CONSENT_SCOPES: Array<{ scope: ConsentScope; label: string; purpose: strin
 ];
 
 export default function GovernancePortalPage() {
-  const { loading, profile, refreshProfile, authorized } = usePortalAccess('admin');
+  const {
+    loading,
+    profile,
+    refreshProfile,
+    authorized,
+    demoEvaluatorAccess,
+    demoEvaluatorMode,
+  } = usePortalAccess('admin');
 
   const [nodes, setNodes] = useState<HardwareNode[]>([]);
   const [consentLogs, setConsentLogs] = useState<DpdpConsentLog[]>([]);
+  const [demoFallbackActive, setDemoFallbackActive] = useState(false);
 
   // Register Hardware Node State
   const [deviceUid, setDeviceUid] = useState('');
@@ -68,7 +81,21 @@ export default function GovernancePortalPage() {
   const [submittingNode, setSubmittingNode] = useState(false);
 
   const [notice, setNotice] = useState<string | null>(null);
+  const previewReadOnly = demoEvaluatorAccess || demoFallbackActive;
+
+  const applyEvaluatorData = useCallback((message: string) => {
+    setNodes(getEvaluatorHardwareNodes());
+    setConsentLogs(getEvaluatorConsentLogs());
+    setNotice(message);
+    setDemoFallbackActive(true);
+  }, []);
+
   const loadGovernanceData = useCallback(async () => {
+    if (demoEvaluatorAccess) {
+      applyEvaluatorData('Synthetic preview data only. Controls are read-only and no Supabase rows are accessed.');
+      return;
+    }
+
     const supabase = getSupabaseBrowserClient();
     if (!supabase || !profile) return;
 
@@ -82,13 +109,19 @@ export default function GovernancePortalPage() {
     ]);
 
     if (nodeError || logError) {
+      if (demoEvaluatorMode) {
+        const error = nodeError?.message || logError?.message || 'Live governance data is restricted.';
+        applyEvaluatorData(`Live data is restricted (${error}); showing synthetic preview data.`);
+        return;
+      }
       setNotice(nodeError?.message || logError?.message || 'Failed to load governance data.');
       return;
     }
 
     setNodes((nodeRows as HardwareNode[]) || []);
     setConsentLogs((logRows as DpdpConsentLog[]) || []);
-  }, [profile]);
+    setDemoFallbackActive(false);
+  }, [applyEvaluatorData, demoEvaluatorAccess, demoEvaluatorMode, profile]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -113,6 +146,10 @@ export default function GovernancePortalPage() {
 
   const handleRegisterNode = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (previewReadOnly) {
+      setNotice('Evaluator preview is read-only. No hardware node was registered.');
+      return;
+    }
     const supabase = getSupabaseBrowserClient();
     if (!supabase || !profile) return;
 
@@ -153,6 +190,10 @@ export default function GovernancePortalPage() {
   };
 
   const handleDeleteNode = async (id: string) => {
+    if (previewReadOnly) {
+      setNotice('Evaluator preview is read-only. No hardware node was removed.');
+      return;
+    }
     const supabase = getSupabaseBrowserClient();
     if (!supabase) return;
     const { error } = await supabase.from('hardware_nodes').delete().eq('id', id);
@@ -168,6 +209,10 @@ export default function GovernancePortalPage() {
     action: 'GRANTED' | 'REVOKED',
     purpose: string
   ) => {
+    if (previewReadOnly) {
+      setNotice('Evaluator preview is read-only. No consent record was changed.');
+      return;
+    }
     const supabase = getSupabaseBrowserClient();
     if (!supabase || !profile) return;
 
@@ -187,6 +232,10 @@ export default function GovernancePortalPage() {
   };
 
   const handleExportUserData = async () => {
+    if (previewReadOnly) {
+      setNotice('Evaluator preview is read-only. No personal data export was requested.');
+      return;
+    }
     const supabase = getSupabaseBrowserClient();
     if (!supabase || !profile) return;
 
@@ -238,6 +287,10 @@ export default function GovernancePortalPage() {
   };
 
   const handleRevokeAndEraseData = async () => {
+    if (previewReadOnly) {
+      setNotice('Evaluator preview is read-only. No profile data was changed or erased.');
+      return;
+    }
     const supabase = getSupabaseBrowserClient();
     if (!supabase || !profile) return;
 
@@ -306,6 +359,9 @@ export default function GovernancePortalPage() {
           <h1 className="mt-1 text-xl font-extrabold text-white sm:text-2xl">
             ESP32-S3 OBD-II Fleet · PulseBox AED Cabinets · DPDP Audit Ledger
           </h1>
+          <div className="mt-2">
+            <DemoEvaluatorBadge active={previewReadOnly} />
+          </div>
           {notice && (
             <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/30 p-3 text-xs text-emerald-200">
               <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
@@ -315,7 +371,7 @@ export default function GovernancePortalPage() {
         </section>
 
         {/* Register Physical Hardware Node */}
-        {profile && (
+        {profile && !previewReadOnly && (
           <section className="rounded-2xl border border-slate-800 bg-[#0B1120] p-5">
             <h2 className="flex items-center gap-2 text-base font-bold text-white">
               <PlusCircle className="h-4 w-4 text-cyan-400" />
@@ -488,7 +544,7 @@ export default function GovernancePortalPage() {
                       )}
                     </div>
 
-                    {profile?.id === node.owner_id && (
+                    {profile?.id === node.owner_id && !previewReadOnly && (
                       <button
                         type="button"
                         onClick={() => handleDeleteNode(node.id)}
@@ -511,7 +567,7 @@ export default function GovernancePortalPage() {
         </section>
 
         {/* DPDP Act 2023 Explicit Consent & Data Portability / Erasure */}
-        {profile && (
+        {profile && !previewReadOnly && (
           <section className="rounded-2xl border border-slate-800 bg-[#0B1120] p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -609,6 +665,36 @@ export default function GovernancePortalPage() {
                   ))
                 )}
               </div>
+            </div>
+          </section>
+        )}
+
+        {previewReadOnly && (
+          <section className="rounded-2xl border border-slate-800 bg-[#0B1120] p-5">
+            <h2 className="flex items-center gap-2 text-base font-bold text-white">
+              <FileCheck2 className="h-4 w-4 text-cyan-400" />
+              DPDP Consent Audit Preview ({consentLogs.length})
+            </h2>
+            <p className="mt-1 text-xs text-slate-400">
+              Synthetic records for interface evaluation only; this read-only preview is not a
+              production audit ledger.
+            </p>
+            <div className="mt-4 space-y-2">
+              {consentLogs.map((log) => (
+                <div
+                  key={log.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#05080F] px-3 py-2 font-mono text-[11px]"
+                >
+                  <div>
+                    <span className="font-bold text-emerald-300">{log.action}</span>{' '}
+                    <span className="text-white">{log.consent_scope}</span>
+                    <div className="text-[10px] text-slate-400">{log.purpose_description}</div>
+                  </div>
+                  <span className="text-[10px] text-slate-500">
+                    {new Date(log.created_at).toLocaleString()}
+                  </span>
+                </div>
+              ))}
             </div>
           </section>
         )}

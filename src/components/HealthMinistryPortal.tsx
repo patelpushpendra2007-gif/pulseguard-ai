@@ -28,11 +28,16 @@ import {
   YAxis,
 } from 'recharts';
 import AppNavbar from '@/components/AppNavbar';
+import DemoEvaluatorBadge from '@/components/DemoEvaluatorBadge';
 import {
   isResetDemoIncident,
   readDemoIncidents,
   subscribeDemoIncidents,
 } from '@/lib/demo/simulation';
+import {
+  readEvaluatorIncidents,
+  subscribeEvaluatorIncidents,
+} from '@/lib/demo/evaluatorData';
 import { usePortalAccess } from '@/hooks/useSupabaseProfile';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import type { Incident } from '@/types/pulseguard';
@@ -291,17 +296,61 @@ function getStatusPoints(incidents: IncidentAggregate[]) {
 }
 
 export default function HealthMinistryPortal() {
-  const { loading, profile, authorized } = usePortalAccess(['dispatcher', 'admin']);
+  const {
+    loading,
+    profile,
+    authorized,
+    demoEvaluatorAccess,
+    demoEvaluatorMode,
+  } = usePortalAccess(['dispatcher', 'admin']);
   const [timeframe, setTimeframe] = useState<Timeframe>('30D');
   const [liveMetrics, setLiveMetrics] = useState<LiveMetrics>(EMPTY_METRICS);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [demoFallbackActive, setDemoFallbackActive] = useState(false);
   const httpsActive = useSyncExternalStore(
     subscribeToTransportStatus,
     getHttpsStatus,
     () => null
   );
 
+  const applyEvaluatorMetrics = useCallback((message: string) => {
+    const incidents = readEvaluatorIncidents().map((incident) => ({
+      id: incident.id,
+      status: incident.status,
+      trigger_type: incident.trigger_type,
+      geohash: incident.geohash,
+      created_at: incident.created_at,
+      accepted_at: incident.accepted_at,
+      stabilized_at: incident.stabilized_at,
+      closed_at: incident.closed_at,
+      triage_notes: incident.triage_notes,
+    }));
+    const timelySaves = incidents.filter((incident) => {
+      if (incident.status !== 'STABILIZED' && incident.status !== 'CLOSED') return false;
+      const resolvedAt = incident.stabilized_at || incident.closed_at;
+      if (!resolvedAt) return false;
+      const elapsedMinutes =
+        (Date.parse(resolvedAt) - Date.parse(incident.created_at)) / 60_000;
+      return Number.isFinite(elapsedMinutes) && elapsedMinutes >= 0 && elapsedMinutes <= 60;
+    }).length;
+    setLiveMetrics({
+      totalIncidents: 1284 + incidents.length,
+      goldenHourSaves: 986 + timelySaves,
+      averageResponseMinutes: 12.6,
+      activeResponders: 342,
+      aedUptime: 98.4,
+      incidents,
+    });
+    setDataError(message);
+    setDemoFallbackActive(true);
+  }, []);
+
   const loadMetrics = useCallback(async () => {
+    if (demoEvaluatorAccess) {
+      applyEvaluatorMetrics('Synthetic evaluator data only. No Supabase data is read or changed.');
+      return;
+    }
+
     const supabase = getSupabaseBrowserClient();
     const storedDemos = readDemoIncidents();
     const localResetIds = new Set(
@@ -328,6 +377,7 @@ export default function HealthMinistryPortal() {
         incidents: localAggregates,
       });
       setDataError(null);
+      setDemoFallbackActive(false);
       return;
     }
 
@@ -369,6 +419,12 @@ export default function HealthMinistryPortal() {
       aedTotalResult.error,
       aedOnlineResult.error,
     ].filter((error): error is NonNullable<typeof error> => error !== null);
+    if (errors.length && demoEvaluatorMode) {
+      applyEvaluatorMetrics(
+        `Live aggregates are restricted (${errors.map((error) => error.message).join('; ')}); showing synthetic preview data.`
+      );
+      return;
+    }
     setDataError(
       errors.length
         ? `Some live aggregates could not be loaded: ${errors.map((error) => error.message).join('; ')}`
@@ -438,31 +494,34 @@ export default function HealthMinistryPortal() {
             : ((aedOnlineResult.count || 0) / aedTotal) * 100,
       incidents: incidentResult.error ? [] : incidents,
     });
-  }, [timeframe]);
+    setDemoFallbackActive(false);
+  }, [applyEvaluatorMetrics, demoEvaluatorAccess, demoEvaluatorMode, timeframe]);
 
   useEffect(() => {
-    if (!authorized || !profile) return;
+    if (!authorized) return;
     const initialLoad = setTimeout(() => {
       void loadMetrics();
     }, 0);
     const refreshInterval = window.setInterval(() => {
       void loadMetrics();
     }, 60_000);
-    const supabase = getSupabaseBrowserClient();
+    const supabase = demoEvaluatorAccess ? null : getSupabaseBrowserClient();
     const channel = supabase
       ?.channel('ministry-aggregate-refresh')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'incidents' }, loadMetrics)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, loadMetrics)
       .subscribe();
     const unsubscribeDemos = subscribeDemoIncidents(() => void loadMetrics());
+    const unsubscribeEvaluator = subscribeEvaluatorIncidents(() => void loadMetrics());
 
     return () => {
       clearTimeout(initialLoad);
       window.clearInterval(refreshInterval);
       if (supabase && channel) void supabase.removeChannel(channel);
       unsubscribeDemos();
+      unsubscribeEvaluator();
     };
-  }, [authorized, loadMetrics, profile]);
+  }, [authorized, demoEvaluatorAccess, loadMetrics, profile]);
 
   const trendData = useMemo(
     () => getTrendPoints(timeframe, liveMetrics.incidents),
@@ -681,6 +740,9 @@ export default function HealthMinistryPortal() {
               <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-950/40 px-2.5 py-1 font-mono text-[10px] font-semibold text-emerald-200">
                 <ShieldCheck className="h-3.5 w-3.5" />
                 DPDP Controls • Anonymized Aggregate View
+              </div>
+              <div className="mt-2">
+                <DemoEvaluatorBadge active={demoEvaluatorAccess || demoFallbackActive} />
               </div>
             </div>
 
