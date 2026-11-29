@@ -46,7 +46,7 @@ export async function POST(req: NextRequest) {
       supabase
         .from('incidents')
         .select(
-          'id, victim_id, responder_id, status, trigger_type, hr_bpm, spo2_pct, hrv_rmssd_ms, crash_g_peak, can_delta_v_kmh, rollover_deg, victim_blood_group, victim_allergies'
+          'responder_id, status, trigger_type, hr_bpm, spo2_pct, hrv_rmssd_ms, crash_g_peak, can_delta_v_kmh, rollover_deg, victim_blood_group, victim_allergies'
         )
         .eq('id', body.incidentId)
         .maybeSingle(),
@@ -83,7 +83,8 @@ export async function POST(req: NextRequest) {
   const modelName = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
   const ai = new GoogleGenAI({ apiKey });
 
-  const prompt = `You are a clinical emergency triage decision-support system assisting an on-scene responder in India.
+  const prompt = `You are a clinical emergency triage decision-support system assisting an on-scene responder in India. This is decision support only, not a diagnosis.
+The request intentionally contains no patient name or phone number. Never invent, request, or return patient names, phone numbers, or account identifiers. Refer to the person only as "the patient"; include only relevant clinical facts in the 108/EMS handover.
 Responder Account Tier: ${responder.responder_tier} (credential details are self-reported and have not been independently verified).
 
 Incident data recorded in PostgreSQL:

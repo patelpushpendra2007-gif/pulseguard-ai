@@ -105,22 +105,26 @@ export async function markOutboxItemSyncedClient(localId: string): Promise<void>
   }
 }
 
+export async function eraseOfflineOutboxLocal(): Promise<void> {
+  const db = await openDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.clear();
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
 export async function clearOfflineOutbox(): Promise<void> {
   try {
-    const db = await openDb();
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STORE_NAME);
-        const req = store.clear();
-        req.onsuccess = () => resolve();
-        req.onerror = () => reject(req.error);
-      });
-    } finally {
-      db.close();
-    }
+    await eraseOfflineOutboxLocal();
   } catch {
-    // ignore if unavailable
+    // Preserve legacy best-effort behavior; privacy actions can use the strict erasure function.
   }
 }
 

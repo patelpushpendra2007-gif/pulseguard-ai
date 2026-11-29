@@ -17,14 +17,19 @@ import {
 } from 'lucide-react';
 import AppNavbar from '@/components/AppNavbar';
 import EmergencyTriageCard from '@/components/EmergencyTriageCard';
-import IncidentStatusStepper from '@/components/IncidentStatusStepper';
+import IncidentStatusStepper, {
+  type IncidentTimelineData,
+} from '@/components/IncidentStatusStepper';
 import LiveMapClient from '@/components/LiveMapClient';
 import type { MapMarkerPoint } from '@/components/LiveIncidentMap';
 import EdgeAudioSentinelPanel from '@/components/citizen/EdgeAudioSentinelPanel';
+import CprVoiceGuide from '@/components/citizen/CprVoiceGuide';
+import DecoyCalculatorOverlay from '@/components/citizen/DecoyCalculatorOverlay';
 import BiometricCrashPanel, {
   type LiveBiometricTelemetry,
 } from '@/components/citizen/BiometricCrashPanel';
 import BleRelayConsole from '@/components/citizen/BleRelayConsole';
+import OfflineSmsFallback from '@/components/citizen/OfflineSmsFallback';
 import { usePortalAccess } from '@/hooks/useSupabaseProfile';
 import { useDrivingRoute } from '@/hooks/useDrivingRoute';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
@@ -48,6 +53,33 @@ import type {
   PowerEngineState,
   TriggerType,
 } from '@/types/pulseguard';
+
+type IncidentTimelineInput = Pick<
+  Incident,
+  | 'status'
+  | 'accepted_at'
+  | 'responder_id'
+  | 'en_route_at'
+  | 'stabilized_at'
+  | 'created_at'
+  | 'ephemeral_key_revoked'
+  | 'ephemeral_key_revoked_at'
+  | 'closed_at'
+>;
+
+function toIncidentTimeline(incident: IncidentTimelineInput): IncidentTimelineData {
+  return {
+    status: incident.status,
+    accepted_at: incident.accepted_at,
+    en_route_at: incident.en_route_at,
+    stabilized_at: incident.stabilized_at,
+    created_at: incident.created_at,
+    ephemeral_key_revoked_at: incident.ephemeral_key_revoked_at,
+    closed_at: incident.closed_at,
+    responderAssigned: Boolean(incident.accepted_at || incident.responder_id),
+    keyRevoked: Boolean(incident.ephemeral_key_revoked || incident.ephemeral_key_revoked_at),
+  };
+}
 
 export default function CitizenPortalPage() {
   const {
@@ -110,7 +142,8 @@ export default function CitizenPortalPage() {
 
   // Active Incidents & PulseBox AEDs
   const [activeIncident, setActiveIncident] = useState<Incident | null>(null);
-  const [recentlyClosedIncident, setRecentlyClosedIncident] = useState<Incident | null>(null);
+  const [recentlyClosedIncident, setRecentlyClosedIncident] =
+    useState<IncidentTimelineData | null>(null);
   const [pulseBoxes, setPulseBoxes] = useState<HardwareNode[]>([]);
   const [latest52BFrame, setLatest52BFrame] = useState<string | null>(null);
   const [latestPayloadHash, setLatestPayloadHash] = useState<string | null>(null);
@@ -218,7 +251,9 @@ export default function CitizenPortalPage() {
         .limit(1),
       supabase
         .from('incidents')
-        .select('*')
+        .select(
+          'status, accepted_at, responder_id, en_route_at, stabilized_at, created_at, ephemeral_key_revoked, ephemeral_key_revoked_at, closed_at'
+        )
         .eq('victim_id', profile.id)
         .eq('status', 'CLOSED')
         .order('closed_at', { ascending: false })
@@ -232,15 +267,19 @@ export default function CitizenPortalPage() {
 
     const currentInc = (incRows?.[0] as Incident | undefined) ?? null;
     setActiveIncident(currentInc);
+    const closedIncident = closedRows?.[0] as IncidentTimelineInput | undefined;
     setRecentlyClosedIncident(
-      currentInc ? null : ((closedRows?.[0] as Incident | undefined) ?? null)
+      currentInc || !closedIncident ? null : toIncidentTimeline(closedIncident)
     );
     if (currentInc) {
       setPowerState('CODE_BLUE_ACTIVE');
       setLatest52BFrame(currentInc.sms_frame_52b_b64);
       setLatestPayloadHash(currentInc.payload_sha256);
-    } else if (powerState === 'CODE_BLUE_ACTIVE') {
-      setPowerState('ARMED_VIGILANT');
+    } else {
+      if (powerState === 'CODE_BLUE_ACTIVE') setPowerState('ARMED_VIGILANT');
+      setLatest52BFrame(null);
+      setLatestPayloadHash(null);
+      setVerifiedUnpackPreview(null);
     }
     setPulseBoxes((aedRows as HardwareNode[]) || []);
   }, [powerState, profile]);
@@ -271,10 +310,15 @@ export default function CitizenPortalPage() {
           if (!next) return;
           if (next.status === 'CLOSED') {
             setActiveIncident(null);
-            setRecentlyClosedIncident(next);
+            setRecentlyClosedIncident(toIncidentTimeline(next));
             ephemeralSessionRef.current = null;
+            setLatest52BFrame(null);
+            setLatestPayloadHash(null);
+            setVerifiedUnpackPreview(null);
             setPowerState('ARMED_VIGILANT');
-            setDispatchNotice('Incident closed — ephemeral ECDH P-256 session keys revoked.');
+            setDispatchNotice(
+              'Incident closed — session keys revoked and sensitive incident details cleared from this view.'
+            );
           } else {
             setActiveIncident(next);
             setRecentlyClosedIncident(null);
@@ -584,16 +628,23 @@ export default function CitizenPortalPage() {
 
     // Zero out in-memory session key handle
     ephemeralSessionRef.current = null;
-    setRecentlyClosedIncident({
-      ...activeIncident,
-      status: 'CLOSED',
-      closed_at: nowIso,
-      ephemeral_key_revoked: true,
-      ephemeral_key_revoked_at: nowIso,
-    });
+    setRecentlyClosedIncident(
+      toIncidentTimeline({
+        ...activeIncident,
+        status: 'CLOSED',
+        closed_at: nowIso,
+        ephemeral_key_revoked: true,
+        ephemeral_key_revoked_at: nowIso,
+      })
+    );
     setActiveIncident(null);
+    setLatest52BFrame(null);
+    setLatestPayloadHash(null);
+    setVerifiedUnpackPreview(null);
     setPowerState('ARMED_VIGILANT');
-    setDispatchNotice('Incident closed and ephemeral ECDH P-256 session key revoked.');
+    setDispatchNotice(
+      'Incident closed — session keys revoked and sensitive incident details cleared from this view.'
+    );
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -816,8 +867,6 @@ export default function CitizenPortalPage() {
     ? { lat: gpsCoords.lat, lng: gpsCoords.lng }
     : activeIncident
       ? { lat: activeIncident.lat, lng: activeIncident.lng }
-      : recentlyClosedIncident
-        ? { lat: recentlyClosedIncident.lat, lng: recentlyClosedIncident.lng }
         : null;
   const smsMapUrl = smsCoordinates
     ? `https://maps.google.com/?q=${smsCoordinates.lat.toFixed(6)},${smsCoordinates.lng.toFixed(6)}`
@@ -1025,6 +1074,7 @@ export default function CitizenPortalPage() {
                 <MessageSquare className="h-4 w-4" />
                 Offline SMS SOS · 112
               </a>
+              <DecoyCalculatorOverlay />
             </div>
           </div>
 
@@ -1043,6 +1093,16 @@ export default function CitizenPortalPage() {
         </section>
 
         {timelineIncident && <IncidentStatusStepper incident={timelineIncident} />}
+
+        <OfflineSmsFallback
+          latitude={activeIncident?.lat ?? gpsCoords?.lat ?? null}
+          longitude={activeIncident?.lng ?? gpsCoords?.lng ?? null}
+          geohash={activeIncident?.geohash ?? gpsCoords?.geohash ?? null}
+          emergencyType={activeIncident?.trigger_type ?? 'MANUAL_SOS'}
+          bloodGroup={bloodGroup || null}
+          allergies={allergies || null}
+          medicalConditions={medicalConditions || null}
+        />
 
         <div
           className="fixed inset-x-3 z-40 flex gap-2 rounded-2xl border border-slate-700 bg-[#0B1120]/95 p-2 shadow-2xl backdrop-blur lg:hidden"
@@ -1267,6 +1327,11 @@ export default function CitizenPortalPage() {
             </div>
           </section>
         )}
+
+        <CprVoiceGuide
+          key={activeIncident?.id ?? 'standby'}
+          isSosActive={Boolean(activeIncident)}
+        />
 
         {activeIncident && (
           <EmergencyTriageCard

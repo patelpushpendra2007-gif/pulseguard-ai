@@ -766,6 +766,10 @@ export default function ResponderPortalPage() {
 
               {displayedTriageGuidance && (
                 <div className="mt-3 space-y-3 border-t border-slate-800 pt-3 text-xs">
+                  <p className="text-[11px] leading-relaxed text-slate-400">
+                    Decision support only, not a diagnosis. Follow your training and local protocol;
+                    contact 112/108 for emergency escalation.
+                  </p>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="rounded bg-red-500/20 px-2 py-0.5 font-mono font-bold text-red-300">
                       URGENCY: {displayedTriageGuidance.urgencyLevel}

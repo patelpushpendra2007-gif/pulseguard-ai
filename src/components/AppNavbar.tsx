@@ -1,6 +1,6 @@
 'use client';
 
-import { useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -9,11 +9,14 @@ import {
   Stethoscope,
   RadioTower,
   Cpu,
+  Landmark,
   Wifi,
   WifiOff,
   LogOut,
   LogIn,
+  ShieldCheck,
 } from 'lucide-react';
+import ComplianceModal from '@/components/ComplianceModal';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import type { Profile } from '@/types/pulseguard';
 
@@ -26,6 +29,7 @@ const PORTALS = [
   { href: '/portal/responder', label: 'B · Responder Mesh', icon: Stethoscope },
   { href: '/portal/command', label: 'C · 112 Command', icon: RadioTower },
   { href: '/portal/governance', label: 'D · IoT & DPDP', icon: Cpu },
+  { href: '/portal/ministry', label: 'E · Health Ministry', icon: Landmark },
 ];
 
 function subscribeOnlineStatus(callback: () => void): () => void {
@@ -40,6 +44,7 @@ function subscribeOnlineStatus(callback: () => void): () => void {
 export default function AppNavbar({ profile }: AppNavbarProps) {
   const pathname = usePathname();
   const router = useRouter();
+  const [privacyCenterOpen, setPrivacyCenterOpen] = useState(false);
   const isOnline = useSyncExternalStore(
     subscribeOnlineStatus,
     () => navigator.onLine,
@@ -111,6 +116,15 @@ export default function AppNavbar({ profile }: AppNavbarProps) {
 
           {profile ? (
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPrivacyCenterOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/40"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Privacy Center</span>
+                <span className="sm:hidden">Privacy</span>
+              </button>
               <div className="hidden text-right sm:block">
                 <div className="text-xs font-semibold text-slate-100">{profile.full_name}</div>
                 <div className="font-mono text-[10px] uppercase text-cyan-400">
@@ -138,6 +152,9 @@ export default function AppNavbar({ profile }: AppNavbarProps) {
           )}
         </div>
       </div>
+      {privacyCenterOpen && profile && (
+        <ComplianceModal profile={profile} onClose={() => setPrivacyCenterOpen(false)} />
+      )}
     </header>
   );
 }

@@ -2,8 +2,22 @@ import { Check, KeyRound, MapPin, Siren, Truck } from 'lucide-react';
 import type { Incident } from '@/types/pulseguard';
 
 interface IncidentStatusStepperProps {
-  incident: Incident;
+  incident: Incident | IncidentTimelineData;
 }
+
+export type IncidentTimelineData = Pick<
+  Incident,
+  | 'status'
+  | 'accepted_at'
+  | 'en_route_at'
+  | 'stabilized_at'
+  | 'created_at'
+  | 'ephemeral_key_revoked_at'
+  | 'closed_at'
+> & {
+  responderAssigned: boolean;
+  keyRevoked: boolean;
+};
 
 function formatTimestamp(value: string | null): string | null {
   if (!value) return null;
@@ -13,7 +27,10 @@ function formatTimestamp(value: string | null): string | null {
 }
 
 export default function IncidentStatusStepper({ incident }: IncidentStatusStepperProps) {
-  const assigned = Boolean(incident.accepted_at || incident.responder_id);
+  const isTimelineData = 'responderAssigned' in incident;
+  const assigned = isTimelineData
+    ? incident.responderAssigned
+    : Boolean(incident.accepted_at || incident.responder_id);
   const enRoute = Boolean(
     incident.en_route_at ||
       ['EN_ROUTE', 'STABILIZED', 'CLOSED'].includes(incident.status)
@@ -21,7 +38,9 @@ export default function IncidentStatusStepper({ incident }: IncidentStatusSteppe
   const stabilized = Boolean(
     incident.stabilized_at || ['STABILIZED', 'CLOSED'].includes(incident.status)
   );
-  const revoked = Boolean(incident.ephemeral_key_revoked || incident.ephemeral_key_revoked_at);
+  const revoked = isTimelineData
+    ? incident.keyRevoked
+    : Boolean(incident.ephemeral_key_revoked || incident.ephemeral_key_revoked_at);
   const steps = [
     { label: 'SOS Triggered', complete: Boolean(incident.created_at), time: incident.created_at, icon: Siren },
     { label: 'Responder Assigned', complete: assigned, time: incident.accepted_at, icon: MapPin },
