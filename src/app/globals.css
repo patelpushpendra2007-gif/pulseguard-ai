@@ -31,3 +31,247 @@ body {
 .leaflet-control-attribution a {
   color: #38bdf8 !important;
 }
+
+.tilt-card-shell {
+  --glow-x: 50%;
+  --glow-y: 50%;
+  position: relative;
+  height: 100%;
+  perspective: 900px;
+}
+
+.tilt-card-shell::before {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  border-radius: 1rem;
+  background: radial-gradient(
+    360px circle at var(--glow-x) var(--glow-y),
+    rgba(34, 211, 238, 0.13),
+    rgba(16, 185, 129, 0.06) 34%,
+    transparent 70%
+  );
+  content: '';
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+.tilt-card-shell:hover::before,
+.tilt-card-shell:focus-within::before {
+  opacity: 1;
+}
+
+.tilt-card-face {
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 220ms ease;
+  will-change: transform;
+}
+
+.radar-hero {
+  position: relative;
+  display: flex;
+  min-height: 18rem;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  padding: 1rem 0.5rem 0.25rem;
+}
+
+.radar-status,
+.radar-caption {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--font-jetbrains-mono), ui-monospace, monospace;
+  font-size: 0.625rem;
+  letter-spacing: 0.12em;
+  color: #94a3b8;
+}
+
+.radar-status-dot {
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 9999px;
+  background: #34d399;
+  box-shadow: 0 0 12px rgba(52, 211, 153, 0.9);
+}
+
+.radar-scene {
+  position: relative;
+  width: min(100%, 22rem);
+  height: 13rem;
+  align-self: center;
+  perspective: 700px;
+}
+
+.radar-plane {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 13rem;
+  height: 13rem;
+  overflow: hidden;
+  border: 1px solid rgba(34, 211, 238, 0.38);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(8, 145, 178, 0.15), rgba(5, 8, 15, 0.2) 68%);
+  box-shadow: 0 0 35px rgba(6, 182, 212, 0.12), inset 0 0 28px rgba(6, 182, 212, 0.12);
+  transform: translate(-50%, -50%) rotateX(62deg) rotateZ(-28deg);
+  transform-style: preserve-3d;
+}
+
+.radar-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(34, 211, 238, 0.12) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 211, 238, 0.12) 1px, transparent 1px);
+  background-size: 1.5rem 1.5rem;
+  mask-image: radial-gradient(circle, #000 12%, transparent 72%);
+}
+
+.radar-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  border: 1px solid rgba(34, 211, 238, 0.42);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.radar-ring-one {
+  width: 34%;
+  height: 34%;
+}
+
+.radar-ring-two {
+  width: 62%;
+  height: 62%;
+}
+
+.radar-ring-three {
+  width: 88%;
+  height: 88%;
+  animation: radar-pulse 3.2s ease-out infinite;
+}
+
+.radar-sweep {
+  position: absolute;
+  inset: 0;
+  transform-origin: center;
+  background: conic-gradient(from 0deg, transparent 0deg, rgba(34, 211, 238, 0.25) 48deg, transparent 50deg);
+  animation: radar-sweep 5s linear infinite;
+}
+
+.radar-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 0.55rem;
+  height: 0.55rem;
+  border: 2px solid #cffafe;
+  border-radius: 50%;
+  background: #06b6d4;
+  box-shadow: 0 0 16px #22d3ee;
+  transform: translate(-50%, -50%);
+}
+
+.radar-node {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  width: 1rem;
+  height: 1rem;
+  place-items: center;
+  border: 1px solid rgba(167, 243, 208, 0.8);
+  border-radius: 50%;
+  background: rgba(16, 185, 129, 0.22);
+  box-shadow: 0 0 16px rgba(52, 211, 153, 0.5);
+  animation: radar-float 3.5s ease-in-out infinite;
+}
+
+.radar-node i {
+  width: 0.3rem;
+  height: 0.3rem;
+  border-radius: 50%;
+  background: #6ee7b7;
+  box-shadow: 0 0 8px #34d399;
+}
+
+.radar-node-one { top: 18%; left: 31%; }
+.radar-node-two { top: 34%; right: 19%; animation-delay: -1s; }
+.radar-node-three { bottom: 20%; left: 26%; animation-delay: -2s; }
+.radar-node-four { right: 30%; bottom: 14%; animation-delay: -0.5s; }
+
+.radar-route {
+  position: absolute;
+  z-index: 1;
+  height: 1px;
+  transform-origin: left center;
+  background: linear-gradient(90deg, rgba(52, 211, 153, 0.75), transparent);
+  box-shadow: 0 0 6px rgba(52, 211, 153, 0.45);
+}
+
+.radar-route-one {
+  top: 29%;
+  left: 34%;
+  width: 35%;
+  transform: rotate(17deg);
+}
+
+.radar-route-two {
+  top: 60%;
+  left: 28%;
+  width: 42%;
+  transform: rotate(-20deg);
+}
+
+.radar-caption {
+  justify-content: space-between;
+  border-top: 1px solid rgba(51, 65, 85, 0.7);
+  padding-top: 0.75rem;
+  font-size: 0.55rem;
+}
+
+@keyframes radar-pulse {
+  0% { opacity: 0.7; transform: translate(-50%, -50%) scale(0.82); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.12); }
+}
+
+@keyframes radar-sweep {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes radar-float {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -7px; }
+}
+
+@media (max-width: 1023px) {
+  .radar-hero {
+    min-height: 16rem;
+    max-width: 28rem;
+    width: 100%;
+    justify-self: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tilt-card-face,
+  .tilt-card-shell::before {
+    transition: none;
+  }
+
+  .tilt-card-face {
+    transform: none !important;
+  }
+
+  .radar-ring-three,
+  .radar-sweep,
+  .radar-node {
+    animation: none;
+  }
+}

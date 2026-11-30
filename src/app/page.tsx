@@ -19,6 +19,8 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import AppNavbar from '@/components/AppNavbar';
+import RadarHero3D from '@/components/RadarHero3D';
+import TiltCard3D from '@/components/TiltCard3D';
 import { useSupabaseProfile } from '@/hooks/useSupabaseProfile';
 
 interface HardwareProbe {
@@ -164,7 +166,8 @@ export default function LandingPage() {
 
       <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6">
         {/* Hero */}
-        <section className="rounded-2xl border border-slate-800 bg-gradient-to-br from-[#0B1120] via-[#070C17] to-[#05080F] p-6 sm:p-10">
+        <section className="relative isolate grid overflow-hidden rounded-2xl border border-slate-800 bg-gradient-to-br from-[#0B1120] via-[#070C17] to-[#05080F] p-6 sm:p-10 lg:grid-cols-[1.4fr_0.8fr] lg:items-center">
+          <div className="relative z-10">
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono uppercase tracking-wider">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-red-500/40 bg-red-500/10 px-3 py-1 text-red-300">
               <ShieldAlert className="h-3.5 w-3.5" />
@@ -205,6 +208,8 @@ export default function LandingPage() {
               Launch Citizen Edge Sentinel
             </Link>
           </div>
+          </div>
+          <RadarHero3D />
         </section>
 
         {/* Architecture Tiers */}
@@ -298,32 +303,33 @@ export default function LandingPage() {
             {portals.map((portal) => {
               const Icon = portal.icon;
               return (
-                <Link
-                  key={portal.href}
-                  href={portal.href}
-                  className={`group rounded-2xl border bg-[#0B1120] p-6 transition ${portal.accent}`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-xs font-bold tracking-wider text-slate-400">
-                      {portal.badge}
-                    </span>
-                    <Icon className={`h-5 w-5 ${portal.iconColor}`} />
-                  </div>
-                  <h3 className="mt-2 text-lg font-bold text-white group-hover:text-cyan-200">
-                    {portal.title}
-                  </h3>
-                  <ul className="mt-3 space-y-1.5 text-xs text-slate-300">
-                    {portal.points.map((pt) => (
-                      <li key={pt} className="flex items-start gap-2">
-                        <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-slate-500" />
-                        <span>{pt}</span>
-                      </li>
-                    ))}
-                  </ul>
-                  <div className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-300">
-                    Enter Portal <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-1" />
-                  </div>
-                </Link>
+                <TiltCard3D key={portal.href}>
+                  <Link
+                    href={portal.href}
+                    className={`group block h-full rounded-2xl border bg-[#0B1120] p-6 transition ${portal.accent}`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-xs font-bold tracking-wider text-slate-400">
+                        {portal.badge}
+                      </span>
+                      <Icon className={`h-5 w-5 ${portal.iconColor}`} />
+                    </div>
+                    <h3 className="mt-2 text-lg font-bold text-white group-hover:text-cyan-200">
+                      {portal.title}
+                    </h3>
+                    <ul className="mt-3 space-y-1.5 text-xs text-slate-300">
+                      {portal.points.map((pt) => (
+                        <li key={pt} className="flex items-start gap-2">
+                          <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-slate-500" />
+                          <span>{pt}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-300">
+                      Enter Portal <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-1" />
+                    </div>
+                  </Link>
+                </TiltCard3D>
               );
             })}
           </div>
