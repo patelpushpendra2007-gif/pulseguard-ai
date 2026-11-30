@@ -1,5 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenAI } from '@google/genai';
+import {
+  enforceRateLimit,
+  getBearerToken,
+  isJsonObject,
+  isUuid,
+  readJsonBody,
+} from '@/lib/api-security';
 import { getSupabaseServerClient } from '@/lib/supabase/server';
 import { FALLBACK_EMERGENCY_TRIAGE } from '@/lib/emergency-triage';
 import type { EmergencyTriageGuidance, TriggerType } from '@/types/pulseguard';
@@ -44,7 +51,10 @@ function fallbackResponse(configured: boolean, notice: string) {
 }
 
 export async function POST(req: NextRequest) {
-  const accessToken = req.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
+  const rateLimitResponse = enforceRateLimit(req, 'triage', 12);
+  if (rateLimitResponse) return rateLimitResponse;
+
+  const accessToken = getBearerToken(req);
   if (!accessToken) {
     return NextResponse.json({ error: 'Authentication is required.' }, { status: 401 });
   }
@@ -59,17 +69,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid or expired authentication session.' }, { status: 401 });
   }
 
-  let body: TriageRequest;
-  try {
-    body = (await req.json()) as TriageRequest;
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
+  const parsedBody = await readJsonBody(req, 4_096);
+  if (parsedBody.error) return parsedBody.error;
+  if (!isJsonObject(parsedBody.value)) {
+    return NextResponse.json({ error: 'Triage input must be a JSON object.' }, { status: 400 });
   }
+  const body = parsedBody.value as TriageRequest;
 
   if (
-    typeof body.incidentId !== 'string' ||
-    !body.incidentId.trim() ||
-    body.incidentId.length > 64 ||
+    !isUuid(body.incidentId) ||
     typeof body.incidentType !== 'string' ||
     !INCIDENT_TYPES.has(body.incidentType as TriggerType) ||
     (body.heartRate !== null &&
@@ -80,7 +88,10 @@ export async function POST(req: NextRequest) {
     (body.bloodGroup !== null &&
       (typeof body.bloodGroup !== 'string' || !BLOOD_GROUPS.has(body.bloodGroup))) ||
     (body.allergies !== null &&
-      (typeof body.allergies !== 'string' || body.allergies.length > 500))
+      (typeof body.allergies !== 'string' || body.allergies.length > 500)) ||
+    Object.keys(parsedBody.value).some(
+      (key) => !['incidentId', 'incidentType', 'heartRate', 'bloodGroup', 'allergies'].includes(key)
+    )
   ) {
     return NextResponse.json({ error: 'Triage input is invalid.' }, { status: 400 });
   }
@@ -94,7 +105,8 @@ export async function POST(req: NextRequest) {
     .maybeSingle();
 
   if (incidentError) {
-    return NextResponse.json({ error: incidentError.message }, { status: 500 });
+    console.error('Failed to load incident for triage:', incidentError);
+    return NextResponse.json({ error: 'Could not load incident for triage.' }, { status: 500 });
   }
   if (!incident || incident.status === 'CLOSED') {
     return NextResponse.json({ error: 'An active incident is required for triage.' }, { status: 404 });

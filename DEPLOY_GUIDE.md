@@ -13,13 +13,19 @@
    - `Project URL` → `NEXT_PUBLIC_SUPABASE_URL`
    - `anon public` key → `NEXT_PUBLIC_SUPABASE_ANON_KEY`
    - `service_role` secret key (optional, recommended for `/api/iot/telemetry` hardware webhooks) → `SUPABASE_SERVICE_ROLE_KEY`
-6. Public registration permits Citizen and Responder accounts. Dispatcher and Hardware/DPDP administrator access must be provisioned by a trusted operator after sign-up. For example, assign a role through the Supabase SQL Editor using the account's verified email:
+6. Public registration creates citizen-only access. Responder credentials are self-reported and do not grant responder access until a trusted administrator verifies them and provisions the profile. Dispatcher and Hardware/DPDP administrator access must also be provisioned by a trusted operator after sign-up. For example, assign a role through the Supabase SQL Editor using the account's verified email:
    ```sql
    update public.profiles
    set role = 'dispatcher'
    where email = '<ACCOUNT_EMAIL>';
    ```
-   Use `admin` for the Hardware/DPDP Console. Never expose the Supabase service-role key to the browser. Responder credential IDs are collected at registration but are not independently validated by this application.
+   For a verified responder, set `role = 'responder'`, the reviewed `responder_tier`, and its corresponding verified credential ID in the same trusted operation. Use `admin` for the Hardware/DPDP Console. Never expose the Supabase service-role key to the browser. Responder credential IDs submitted at sign-up are unverified user metadata; verify them independently before assigning responder access. Existing responder profiles are preserved when the schema is reapplied, so audit them before deployment:
+   ```sql
+   select id, email, responder_tier, nmc_registration_id, bls_certification_id
+   from public.profiles
+   where role = 'responder';
+   ```
+7. HTTP security headers are configured in `next.config.ts`. API request limits and rate limits are in-memory per server instance; use a shared rate-limit store if globally consistent limits across multiple Vercel instances are required.
 
 ---
 

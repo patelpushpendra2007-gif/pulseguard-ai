@@ -15,7 +15,7 @@ Zero-mock-data **Next.js App Router + TypeScript + Tailwind CSS** Progressive We
 
 See [`DEPLOY_GUIDE.md`](./DEPLOY_GUIDE.md) and [`supabase/schema.sql`](./supabase/schema.sql).
 
-Public registration is limited to citizens and responders. Dispatcher and administrator roles must be assigned by a trusted project administrator after account creation; users cannot grant those roles to themselves.
+Public registration creates citizen-only access. Responder credentials are self-reported for review; a trusted administrator must verify and provision responder access. Dispatcher and administrator roles are also assigned only by a trusted project administrator; signup metadata cannot grant elevated roles.
 
 ```bash
 npm install

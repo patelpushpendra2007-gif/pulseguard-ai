@@ -229,6 +229,8 @@ export default function AuthPage() {
                   <p className="mt-1 text-[11px] text-slate-400">
                     {isEvaluatorRole
                       ? 'This selection only opens a local preview; no dispatcher/admin role is created or granted.'
+                      : role === 'responder'
+                        ? 'Responder credentials are self-reported for review. New accounts receive citizen-only access until an administrator verifies and provisions responder access.'
                       : 'Production dispatcher and administrator roles remain administrator-provisioned.'}
                   </p>
                 </div>

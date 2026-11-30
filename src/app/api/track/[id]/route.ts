@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { enforceRateLimit } from '@/lib/api-security';
 import { estimateEtaSeconds, haversineMeters } from '@/lib/geohash';
 import { getSupabaseAdminClient } from '@/lib/supabase/server';
 import type { IncidentStatus } from '@/types/pulseguard';
@@ -30,9 +31,12 @@ function getPublicHospitalLabel(value: unknown): string {
 }
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const rateLimitResponse = enforceRateLimit(request, 'public-track', 120);
+  if (rateLimitResponse) return rateLimitResponse;
+
   const { id } = await context.params;
   if (!isUuid(id)) return NextResponse.json({ error: 'Tracking session not found.' }, { status: 404 });
 

@@ -1,11 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Resend } from 'resend';
+import {
+  enforceRateLimit,
+  getBearerToken,
+  isJsonObject,
+  isUuid,
+  readJsonBody,
+} from '@/lib/api-security';
 import { getSupabaseServerClient } from '@/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
 
 interface DispatchNotifyBody {
-  incidentId?: string;
+  incidentId?: unknown;
 }
 
 function escapeHtml(raw: string): string {
@@ -17,7 +24,10 @@ function escapeHtml(raw: string): string {
 }
 
 export async function POST(req: NextRequest) {
-  const accessToken = req.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
+  const rateLimitResponse = enforceRateLimit(req, 'dispatch-notify', 6);
+  if (rateLimitResponse) return rateLimitResponse;
+
+  const accessToken = getBearerToken(req);
   if (!accessToken) {
     return NextResponse.json({ error: 'Authentication is required.' }, { status: 401 });
   }
@@ -32,15 +42,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid or expired authentication session.' }, { status: 401 });
   }
 
-  let body: DispatchNotifyBody;
-  try {
-    body = (await req.json()) as DispatchNotifyBody;
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
+  const parsedBody = await readJsonBody(req, 1_024);
+  if (parsedBody.error) return parsedBody.error;
+  if (
+    !isJsonObject(parsedBody.value) ||
+    !isUuid(parsedBody.value.incidentId) ||
+    Object.keys(parsedBody.value).some((key) => key !== 'incidentId')
+  ) {
+    return NextResponse.json({ error: 'A valid incidentId is required.' }, { status: 400 });
   }
-  if (!body.incidentId?.trim()) {
-    return NextResponse.json({ error: 'incidentId is required.' }, { status: 400 });
-  }
+  const body = parsedBody.value as DispatchNotifyBody;
 
   const { data: incident, error: incidentError } = await supabase
     .from('incidents')
@@ -52,7 +63,8 @@ export async function POST(req: NextRequest) {
     .maybeSingle();
 
   if (incidentError) {
-    return NextResponse.json({ error: incidentError.message }, { status: 500 });
+    console.error('Failed to load dispatch incident:', incidentError);
+    return NextResponse.json({ error: 'Could not load the dispatch incident.' }, { status: 500 });
   }
   if (!incident) {
     return NextResponse.json({ error: 'Incident not found for the authenticated user.' }, { status: 404 });

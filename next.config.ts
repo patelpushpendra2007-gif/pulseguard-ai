@@ -23,8 +23,13 @@ const nextConfig: NextConfig = {
         source: '/(.*)',
         headers: [
           {
+            key: 'X-Frame-Options',
+            value: 'DENY',
+          },
+          {
             key: 'Permissions-Policy',
-            value: 'camera=(self), microphone=(self), geolocation=(self), bluetooth=(self)',
+            value:
+              'camera=(self), microphone=(self), geolocation=(self), bluetooth=(self), accelerometer=(self), gyroscope=(self), magnetometer=(self), payment=(), usb=()',
           },
           {
             key: 'X-Content-Type-Options',
@@ -33,6 +38,10 @@ const nextConfig: NextConfig = {
           {
             key: 'Referrer-Policy',
             value: 'strict-origin-when-cross-origin',
+          },
+          {
+            key: 'Strict-Transport-Security',
+            value: 'max-age=63072000; includeSubDomains; preload',
           },
         ],
       },

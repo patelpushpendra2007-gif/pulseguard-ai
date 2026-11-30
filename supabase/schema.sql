@@ -225,12 +225,13 @@ returns trigger
 language plpgsql
 as $$
 begin
-  if auth.role() = 'authenticated' then
+  if auth.role() = 'authenticated' and public.get_my_role() is distinct from 'admin' then
     if new.role is distinct from old.role
       or new.responder_tier is distinct from old.responder_tier
       or new.nmc_registration_id is distinct from old.nmc_registration_id
       or new.abdm_hpr_id is distinct from old.abdm_hpr_id
-      or new.bls_certification_id is distinct from old.bls_certification_id then
+      or new.bls_certification_id is distinct from old.bls_certification_id
+      or new.specialty is distinct from old.specialty then
       raise exception 'Role and responder credentials can only be provisioned by an administrator.';
     end if;
     if old.role <> 'responder' and new.is_available then
@@ -267,30 +268,7 @@ language plpgsql
 security definer
 set search_path = public
 as $$
-declare
-  requested_role text;
-  requested_tier text;
 begin
-  requested_role := coalesce(new.raw_user_meta_data ->> 'role', 'citizen');
-  if requested_role not in ('citizen', 'responder') then
-    requested_role := 'citizen';
-  end if;
-
-  requested_tier := new.raw_user_meta_data ->> 'responder_tier';
-  if requested_role <> 'responder' or requested_tier not in ('TIER_A_NMC', 'TIER_B_BLS') then
-    requested_tier := null;
-  end if;
-
-  if requested_role = 'responder' then
-    if requested_tier is null
-      or (requested_tier = 'TIER_A_NMC'
-        and nullif(trim(new.raw_user_meta_data ->> 'nmc_registration_id'), '') is null)
-      or (requested_tier = 'TIER_B_BLS'
-        and nullif(trim(new.raw_user_meta_data ->> 'bls_certification_id'), '') is null) then
-      raise exception 'Responder sign-up requires a tier and its credential ID.';
-    end if;
-  end if;
-
   insert into public.profiles (
     id,
     email,
@@ -306,12 +284,12 @@ begin
     new.id,
     coalesce(new.email, ''),
     coalesce(new.raw_user_meta_data ->> 'full_name', split_part(coalesce(new.email, 'User'), '@', 1)),
-    requested_role,
-    requested_tier,
-    new.raw_user_meta_data ->> 'nmc_registration_id',
-    new.raw_user_meta_data ->> 'abdm_hpr_id',
-    new.raw_user_meta_data ->> 'bls_certification_id',
-    new.raw_user_meta_data ->> 'specialty'
+    'citizen',
+    null,
+    null,
+    null,
+    null,
+    null
   )
   on conflict (id) do nothing;
 
@@ -372,6 +350,14 @@ create policy "profiles_update_own"
   to authenticated
   using (auth.uid() = id)
   with check (auth.uid() = id);
+
+drop policy if exists "profiles_update_admin" on public.profiles;
+create policy "profiles_update_admin"
+  on public.profiles
+  for update
+  to authenticated
+  using (public.get_my_role() = 'admin')
+  with check (public.get_my_role() = 'admin');
 
 -- HARDWARE NODES POLICIES
 drop policy if exists "hardware_nodes_select_policy" on public.hardware_nodes;

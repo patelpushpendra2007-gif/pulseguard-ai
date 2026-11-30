@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { NextRequest, NextResponse } from 'next/server';
 import ngeohash from 'ngeohash';
+import { enforceRateLimit, isJsonObject, readJsonBody } from '@/lib/api-security';
 import { getSupabaseAdminClient, getSupabaseServerClient } from '@/lib/supabase/server';
 import { evaluateCrashPhysics } from '@/lib/sensors/biometricFusion';
 import type { HardwareNodeType, TriggerType } from '@/types/pulseguard';
@@ -24,7 +26,83 @@ interface IotTelemetryPayload {
   aed_status?: 'READY' | 'UNLOCKED' | 'IN_USE' | 'SERVICE_REQUIRED' | 'N/A';
 }
 
+const ALLOWED_TELEMETRY_FIELDS = new Set([
+  'device_uid',
+  'node_type',
+  'lat',
+  'lng',
+  'g_peak',
+  'can_delta_v',
+  'rollover_deg',
+  'omega_deg_s',
+  'dtc_code',
+  'battery_pct',
+  'hr_bpm',
+  'spo2_pct',
+  'manual_sos',
+  'aed_status',
+]);
+const NODE_TYPES = new Set<HardwareNodeType>(['OBD_II_LITE', 'OBD_II_PRO', 'PULSEBOX_AED']);
+const AED_STATUSES = new Set<IotTelemetryPayload['aed_status']>([
+  'READY',
+  'UNLOCKED',
+  'IN_USE',
+  'SERVICE_REQUIRED',
+  'N/A',
+]);
+
+function isOptionalNumberInRange(
+  value: unknown,
+  min: number,
+  max: number,
+  integer = false
+): boolean {
+  return (
+    value === undefined ||
+    (typeof value === 'number' &&
+      Number.isFinite(value) &&
+      value >= min &&
+      value <= max &&
+      (!integer || Number.isInteger(value)))
+  );
+}
+
+function isIotTelemetryPayload(value: unknown): value is IotTelemetryPayload {
+  if (!isJsonObject(value)) return false;
+  return (
+    typeof value.device_uid === 'string' &&
+    value.device_uid.length >= 1 &&
+    value.device_uid.length <= 128 &&
+    /^[A-Za-z0-9._:-]+$/.test(value.device_uid) &&
+    typeof value.lat === 'number' &&
+    Number.isFinite(value.lat) &&
+    value.lat >= -90 &&
+    value.lat <= 90 &&
+    typeof value.lng === 'number' &&
+    Number.isFinite(value.lng) &&
+    value.lng >= -180 &&
+    value.lng <= 180 &&
+    isOptionalNumberInRange(value.g_peak, 0, 100) &&
+    isOptionalNumberInRange(value.can_delta_v, 0, 500) &&
+    isOptionalNumberInRange(value.rollover_deg, 0, 360) &&
+    isOptionalNumberInRange(value.omega_deg_s, 0, 10_000) &&
+    isOptionalNumberInRange(value.battery_pct, 0, 100, true) &&
+    isOptionalNumberInRange(value.hr_bpm, 0, 260, true) &&
+    isOptionalNumberInRange(value.spo2_pct, 0, 100, true) &&
+    (value.node_type === undefined ||
+      (typeof value.node_type === 'string' && NODE_TYPES.has(value.node_type as HardwareNodeType))) &&
+    (value.aed_status === undefined ||
+      (typeof value.aed_status === 'string' &&
+        AED_STATUSES.has(value.aed_status as IotTelemetryPayload['aed_status']))) &&
+    (value.manual_sos === undefined || typeof value.manual_sos === 'boolean') &&
+    (value.dtc_code === undefined ||
+      (typeof value.dtc_code === 'string' && value.dtc_code.length <= 32)) &&
+    Object.keys(value).every((key) => ALLOWED_TELEMETRY_FIELDS.has(key))
+  );
+}
+
 function constantTimeSecretValid(provided: string, expected: string): boolean {
+  if (provided.length > 4_096 || expected.length > 4_096) return false;
   const a = Buffer.from(provided, 'utf8');
   const b = Buffer.from(expected, 'utf8');
   if (a.length !== b.length) return false;
@@ -69,6 +147,9 @@ function buildServer52ByteSmsFrame(params: {
 }
 
 export async function POST(req: NextRequest) {
+  const rateLimitResponse = enforceRateLimit(req, 'iot-telemetry', 120);
+  if (rateLimitResponse) return rateLimitResponse;
+
   const expectedSecret = process.env.IOT_WEBHOOK_SECRET;
   if (!expectedSecret || expectedSecret.trim().length < 8) {
     return NextResponse.json(
@@ -86,23 +167,42 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized hardware telemetry signature.' }, { status: 401 });
   }
 
-  let body: IotTelemetryPayload;
-  try {
-    body = (await req.json()) as IotTelemetryPayload;
-  } catch {
-    return NextResponse.json({ error: 'Malformed JSON telemetry payload.' }, { status: 400 });
-  }
-
-  if (!body.device_uid || !Number.isFinite(body.lat) || !Number.isFinite(body.lng)) {
+  const parsedBody = await readJsonBody(req, 16_384);
+  if (parsedBody.error) return parsedBody.error;
+  if (!isIotTelemetryPayload(parsedBody.value)) {
     return NextResponse.json(
-      { error: 'Required fields: device_uid, lat, lng.' },
+      { error: 'Telemetry fields or values are invalid.' },
       { status: 400 }
     );
   }
+  const body = parsedBody.value;
 
-  // Prefer server service-role client for headless ESP32-S3 hardware writes; fallback to forwarded user JWT if provided.
   const userJwt = req.headers.get('x-supabase-auth') || undefined;
-  const supabase = getSupabaseAdminClient() ?? getSupabaseServerClient(userJwt);
+  if (userJwt && userJwt.length > 4_096) {
+    return NextResponse.json({ error: 'Invalid authentication token.' }, { status: 401 });
+  }
+  let supabase: SupabaseClient | null;
+  if (userJwt) {
+    const userClient = getSupabaseServerClient(userJwt);
+    if (!userClient) {
+      return NextResponse.json({ error: 'Supabase is not configured on the server.' }, { status: 503 });
+    }
+    const { data: userData, error: authError } = await userClient.auth.getUser(userJwt);
+    if (authError || !userData.user) {
+      return NextResponse.json({ error: 'Invalid or expired authentication session.' }, { status: 401 });
+    }
+    const { data: profile, error: profileError } = await userClient
+      .from('profiles')
+      .select('role')
+      .eq('id', userData.user.id)
+      .maybeSingle();
+    if (profileError || profile?.role !== 'admin') {
+      return NextResponse.json({ error: 'Administrator access is required.' }, { status: 403 });
+    }
+    supabase = userClient;
+  } else {
+    supabase = getSupabaseAdminClient();
+  }
   if (!supabase) {
     return NextResponse.json(
       { error: 'Supabase URL/key not configured on server.' },
@@ -136,9 +236,7 @@ export async function POST(req: NextRequest) {
 
   if (lookupError) {
     return NextResponse.json(
-      {
-        error: `Database lookup failed (${lookupError.message}). Ensure SUPABASE_SERVICE_ROLE_KEY is set for headless device webhooks.`,
-      },
+      { error: 'Hardware node lookup failed.' },
       { status: 500 }
     );
   }
@@ -175,7 +273,7 @@ export async function POST(req: NextRequest) {
     .eq('id', existingNode.id);
 
   if (updateErr) {
-    return NextResponse.json({ error: updateErr.message }, { status: 500 });
+    return NextResponse.json({ error: 'Hardware telemetry update failed.' }, { status: 500 });
   }
 
   let createdIncidentId: string | null = null;
@@ -232,7 +330,7 @@ export async function POST(req: NextRequest) {
       .single();
 
     if (incErr) {
-      return NextResponse.json({ error: incErr.message }, { status: 500 });
+      return NextResponse.json({ error: 'Emergency incident creation failed.' }, { status: 500 });
     }
     createdIncidentId = incidentRow.id;
   }
