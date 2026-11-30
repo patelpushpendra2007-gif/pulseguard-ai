@@ -79,6 +79,25 @@ body {
   padding: 1rem 0.5rem 0.25rem;
 }
 
+.emergency-globe {
+  position: relative;
+  min-height: 18rem;
+  overflow: hidden;
+}
+
+.emergency-globe-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.emergency-globe-canvas:active {
+  cursor: grabbing;
+}
+
 .radar-status,
 .radar-caption {
   position: relative;
@@ -252,6 +271,13 @@ body {
 
 @media (max-width: 1023px) {
   .radar-hero {
+    min-height: 16rem;
+    max-width: 28rem;
+    width: 100%;
+    justify-self: center;
+  }
+
+  .emergency-globe {
     min-height: 16rem;
     max-width: 28rem;
     width: 100%;

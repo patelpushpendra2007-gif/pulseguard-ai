@@ -1,6 +1,7 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {
   Activity,
@@ -22,6 +23,11 @@ import AppNavbar from '@/components/AppNavbar';
 import RadarHero3D from '@/components/RadarHero3D';
 import TiltCard3D from '@/components/TiltCard3D';
 import { useSupabaseProfile } from '@/hooks/useSupabaseProfile';
+
+const EmergencyGlobe3D = dynamic(() => import('@/components/EmergencyGlobe3D'), {
+  ssr: false,
+  loading: () => <RadarHero3D />,
+});
 
 interface HardwareProbe {
   name: string;
@@ -209,7 +215,7 @@ export default function LandingPage() {
             </Link>
           </div>
           </div>
-          <RadarHero3D />
+          <EmergencyGlobe3D />
         </section>
 
         {/* Architecture Tiers */}
