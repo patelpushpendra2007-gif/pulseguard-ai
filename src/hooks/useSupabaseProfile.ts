@@ -110,6 +110,47 @@ const ROLE_DEFAULT_ROUTE: Record<UserRole, string> = {
   admin: '/portal/governance',
 };
 
+const ALL_EVALUATOR_ROLES: readonly UserRole[] = [
+  'citizen',
+  'responder',
+  'dispatcher',
+  'admin',
+];
+
+function buildEvaluatorProfile(role: UserRole): Profile {
+  const nowIso = new Date().toISOString();
+  return {
+    id:
+      role === 'responder'
+        ? 'd3d30000-0000-4000-8000-0000000000b1'
+        : 'd3d30000-0000-4000-8000-0000000000a1',
+    role,
+    full_name: `Evaluator Demo (${role.toUpperCase()})`,
+    blood_group: 'O+',
+    allergies: 'None',
+    medical_conditions: 'None',
+    emergency_contact_name: 'CUJ / 112 Demo Contact',
+    emergency_contact_email: null,
+    emergency_contact_phone: '+911120000000',
+    dpdp_consent_granted: true,
+    dpdp_consent_at: nowIso,
+    is_available: true,
+    responder_tier: 'TIER_A_NMC',
+    nmc_registration_id: 'DEMO-NMC-2026',
+    bls_certification_id: 'DEMO-BLS-2026',
+    specialty: 'Demo preview only',
+    baseline_hr_bpm: null,
+    baseline_rmssd_ms: null,
+    current_lat: 32.6228,
+    current_lng: 75.0124,
+    current_geohash: 'tdr1v9r',
+    last_location_at: nowIso,
+    ecdh_public_key_jwk: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  } as unknown as Profile;
+}
+
 export function usePortalAccess(allowedRole: UserRole | readonly UserRole[]) {
   const router = useRouter();
   const state = useSupabaseProfile();
@@ -121,11 +162,14 @@ export function usePortalAccess(allowedRole: UserRole | readonly UserRole[]) {
     () => false
   );
   const roleAuthorized = Boolean(state.profile && allowedRoles.includes(state.profile.role));
-  const evaluatorCapablePortal = allowedRoles.some(
-    (role) => role === 'dispatcher' || role === 'admin'
+  const evaluatorCapablePortal = allowedRoles.some((role) =>
+    ALL_EVALUATOR_ROLES.includes(role)
   );
   const demoEvaluatorAccess = demoEvaluatorMode && evaluatorCapablePortal && !roleAuthorized;
   const authorized = roleAuthorized || demoEvaluatorAccess;
+  const effectiveProfile = demoEvaluatorAccess
+    ? buildEvaluatorProfile(allowedRoles[0] ?? 'citizen')
+    : state.profile;
 
   useEffect(() => {
     if (state.loading) return;
@@ -144,5 +188,11 @@ export function usePortalAccess(allowedRole: UserRole | readonly UserRole[]) {
     state.profile,
   ]);
 
-  return { ...state, authorized, demoEvaluatorAccess, demoEvaluatorMode };
+  return {
+    ...state,
+    profile: effectiveProfile,
+    authorized,
+    demoEvaluatorAccess,
+    demoEvaluatorMode,
+  };
 }
