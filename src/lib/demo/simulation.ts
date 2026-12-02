@@ -114,10 +114,13 @@ export function mergeDemoIncidents(
   );
 }
 
-export async function createSimulatedRoadTrauma(profile: Profile): Promise<StoredDemoIncident> {
+export async function createSimulatedRoadTrauma(
+  profile: Profile,
+  userLocation: { lat: number; lng: number }
+): Promise<StoredDemoIncident> {
   const createdAt = new Date().toISOString();
-  const lat = 12.9716;
-  const lng = 77.5946;
+  const lat = userLocation.lat + 0.008;
+  const lng = userLocation.lng + 0.006;
   const id = crypto.randomUUID();
   const payload = `DEMO_ONLY|${id}|${createdAt}|AUTOMOTIVE_CRASH_OBD`;
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));

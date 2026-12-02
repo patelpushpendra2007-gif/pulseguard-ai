@@ -862,17 +862,33 @@ export default function CitizenPortalPage() {
   // Compute live map markers & responder ETA from real coordinates
   const mapMarkers: MapMarkerPoint[] = useMemo(() => {
     const list: MapMarkerPoint[] = [];
-    const baseLat = activeIncident?.lat ?? gpsCoords?.lat;
-    const baseLng = activeIncident?.lng ?? gpsCoords?.lng;
-
-    if (baseLat !== undefined && baseLng !== undefined) {
+    if (activeIncident) {
       list.push({
         id: 'victim-self',
-        lat: baseLat,
-        lng: baseLng,
-        kind: activeIncident ? 'victim' : 'self',
-        title: activeIncident ? 'Code Blue Victim Location' : 'Your Live GPS Position',
-        subtitle: gpsCoords ? `Accuracy ±${gpsCoords.accuracyM}m` : undefined,
+        lat: activeIncident.lat,
+        lng: activeIncident.lng,
+        kind: 'victim',
+        title: 'Code Blue Victim Location',
+      });
+    }
+
+    if (
+      gpsCoords &&
+      (!activeIncident ||
+        haversineMeters(
+          activeIncident.lat,
+          activeIncident.lng,
+          gpsCoords.lat,
+          gpsCoords.lng
+        ) > 25)
+    ) {
+      list.push({
+        id: 'user-live-location',
+        lat: gpsCoords.lat,
+        lng: gpsCoords.lng,
+        kind: 'self',
+        title: 'Your Live GPS Position',
+        subtitle: `Accuracy ±${gpsCoords.accuracyM}m`,
       });
     }
 
@@ -904,6 +920,11 @@ export default function CitizenPortalPage() {
     }
     return list;
   }, [activeIncident, gpsCoords, pulseBoxes]);
+
+  const mapBoundsMarkers = useMemo(
+    () => mapMarkers.filter((marker) => marker.kind !== 'aed' && marker.kind !== 'obd'),
+    [mapMarkers]
+  );
 
   const responderDistanceM =
     activeIncident?.responder_lat != null && activeIncident?.responder_lng != null
@@ -991,7 +1012,7 @@ export default function CitizenPortalPage() {
 
   return (
     <div className="min-h-screen bg-[#05080F] text-slate-100">
-      <AppNavbar profile={profile} />
+      <AppNavbar profile={profile} userLocation={gpsCoords} />
 
       {/* 5-Second Cancelable SOS Countdown */}
       {countdown && (
@@ -1461,6 +1482,7 @@ export default function CitizenPortalPage() {
           <LiveMapClient
             center={mapCenter}
             markers={mapMarkers}
+            boundsMarkers={mapBoundsMarkers}
             geohashCells={
               activeIncident?.geohash
                 ? [activeIncident.geohash]

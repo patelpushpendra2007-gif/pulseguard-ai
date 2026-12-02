@@ -18,6 +18,7 @@ export interface LiveIncidentMapProps {
   center: { lat: number; lng: number } | null;
   zoom?: number;
   markers: MapMarkerPoint[];
+  boundsMarkers?: MapMarkerPoint[];
   geohashCells?: string[];
   radiusCircle?: { lat: number; lng: number; radiusMeters: number } | null;
   routeLine?: Array<[number, number]> | null;
@@ -57,6 +58,7 @@ export default function LiveIncidentMap({
   center,
   zoom = 14,
   markers,
+  boundsMarkers,
   geohashCells = [],
   radiusCircle = null,
   routeLine = null,
@@ -163,7 +165,6 @@ export default function LiveIncidentMap({
     const latLngs: Array<[number, number]> = [];
     for (const m of markers) {
       if (!Number.isFinite(m.lat) || !Number.isFinite(m.lng)) continue;
-      latLngs.push([m.lat, m.lng]);
       const marker = L.marker([m.lat, m.lng], {
         icon: createClinicalMarkerIcon(m.kind),
       });
@@ -177,6 +178,13 @@ export default function LiveIncidentMap({
       marker.addTo(group);
     }
 
+    const boundsSource = boundsMarkers?.length ? boundsMarkers : markers;
+    for (const marker of boundsSource) {
+      if (Number.isFinite(marker.lat) && Number.isFinite(marker.lng)) {
+        latLngs.push([marker.lat, marker.lng]);
+      }
+    }
+
     if (latLngs.length >= 2) {
       const bounds = L.latLngBounds(latLngs);
       map.fitBounds(bounds, { padding: [38, 38], maxZoom: 16 });
@@ -185,7 +193,16 @@ export default function LiveIncidentMap({
     } else {
       map.setView([centerLat, centerLng], zoom);
     }
-  }, [center?.lat, center?.lng, zoom, markers, geohashCells, radiusCircle, routeLine]);
+  }, [
+    center?.lat,
+    center?.lng,
+    zoom,
+    markers,
+    boundsMarkers,
+    geohashCells,
+    radiusCircle,
+    routeLine,
+  ]);
 
   return (
     <div

@@ -28,6 +28,7 @@ import type { Profile } from '@/types/pulseguard';
 
 interface AppNavbarProps {
   profile: Profile | null;
+  userLocation?: { lat: number; lng: number } | null;
 }
 
 const PORTALS = [
@@ -47,7 +48,7 @@ function subscribeOnlineStatus(callback: () => void): () => void {
   };
 }
 
-export default function AppNavbar({ profile }: AppNavbarProps) {
+export default function AppNavbar({ profile, userLocation }: AppNavbarProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [privacyCenterOpen, setPrivacyCenterOpen] = useState(false);
@@ -128,7 +129,9 @@ export default function AppNavbar({ profile }: AppNavbarProps) {
 
           {profile ? (
             <div className="flex items-center gap-2">
-              {!demoEvaluatorMode && <DemoSimulatorControl profile={profile} />}
+              {!demoEvaluatorMode && (
+                <DemoSimulatorControl profile={profile} userLocation={userLocation} />
+              )}
               <button
                 type="button"
                 onClick={() => setPrivacyCenterOpen(true)}

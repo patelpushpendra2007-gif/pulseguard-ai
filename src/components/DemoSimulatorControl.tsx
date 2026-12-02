@@ -14,9 +14,38 @@ import {
 
 interface DemoSimulatorControlProps {
   profile: Profile;
+  userLocation?: { lat: number; lng: number } | null;
 }
 
-export default function DemoSimulatorControl({ profile }: DemoSimulatorControlProps) {
+function detectUserLocation(): Promise<{ lat: number; lng: number }> {
+  if (!navigator.geolocation) {
+    return Promise.reject(new Error('Location services are unavailable in this browser.'));
+  }
+
+  return new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(
+      (position) =>
+        resolve({
+          lat: position.coords.latitude,
+          lng: position.coords.longitude,
+        }),
+      (error) =>
+        reject(
+          new Error(
+            error.code === error.PERMISSION_DENIED
+              ? 'Allow location access to place the simulated incident near you.'
+              : 'Could not detect your live location. Try again when location services are available.'
+          )
+        ),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
+  });
+}
+
+export default function DemoSimulatorControl({
+  profile,
+  userLocation,
+}: DemoSimulatorControlProps) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -37,7 +66,8 @@ export default function DemoSimulatorControl({ profile }: DemoSimulatorControlPr
         return;
       }
 
-      const incident = await createSimulatedRoadTrauma(profile);
+      const location = userLocation ?? (await detectUserLocation());
+      const incident = await createSimulatedRoadTrauma(profile, location);
       writeDemoIncidents([...current, incident]);
       const supabase = getSupabaseBrowserClient();
       if (!supabase) {
