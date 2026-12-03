@@ -8,13 +8,14 @@
    - Enables Supabase Realtime on `public.incidents` and `public.profiles`.
    - Provisions an auth trigger (`on_auth_user_created`) that automatically initializes user profiles on sign-up.
    - For an existing installation, also run [`supabase/migrations/20261203000000_rename_sms_frame_column.sql`](./supabase/migrations/20261203000000_rename_sms_frame_column.sql) to update the incident frame column while preserving stored records.
+   - Then run [`supabase/migrations/20261203010000_task1_2km_dispatch.sql`](./supabase/migrations/20261203010000_task1_2km_dispatch.sql) to add Responder Mesh alerts, dispatches, RLS, Realtime, and responder-role profile provisioning.
 3. In **Authentication → Providers → Email**, ensure Email Signups are enabled (you may disable "Confirm email" during rapid field testing or configure SMTP for production verification).
 4. Create an initial account, then run [`supabase/seed_aeds.sql`](./supabase/seed_aeds.sql) in the SQL Editor to add four online PulseBox AED nodes near the sample coordinates.
 5. Copy your keys from **Project Settings → API**:
    - `Project URL` → `NEXT_PUBLIC_SUPABASE_URL`
    - `anon public` key → `NEXT_PUBLIC_SUPABASE_ANON_KEY`
-   - `service_role` secret key (optional, recommended for `/api/iot/telemetry` hardware webhooks) → `SUPABASE_SERVICE_ROLE_KEY`
-6. Public registration creates citizen-only access. Responder credentials are self-reported and do not grant responder access until a trusted administrator verifies them and provisions the profile. Dispatcher and Hardware/DPDP administrator access must also be provisioned by a trusted operator after sign-up. For example, assign a role through the Supabase SQL Editor using the account's verified email:
+   - `service_role` secret key → `SUPABASE_SERVICE_ROLE_KEY` (server-only; required for Demo Mode alert dispatch and test-unit seeding)
+6. Citizen and Responder registrations create the selected profile role. Responder credential fields are self-reported and are not independently verified; use only trusted responder accounts in production. Dispatcher and Hardware/DPDP administrator access remain administrator-provisioned. For example, assign a role through the Supabase SQL Editor using the account's verified email:
    ```sql
    update public.profiles
    set role = 'dispatcher'
@@ -26,7 +27,8 @@
    from public.profiles
    where role = 'responder';
    ```
-7. HTTP security headers are configured in `next.config.ts`. API request limits and rate limits are in-memory per server instance; use a shared rate-limit store if globally consistent limits across multiple Vercel instances are required.
+7. For two-device testing, open Portal A and Portal B on different devices using the same LAN URL or Vercel URL. Enable **Demo Evaluator Mode** on both. In Portal A, click **Seed Test Units Within 2 km Here**, then send **ONE-TAP CODE BLUE SOS**. Portal B should receive the Supabase Realtime alert; accept it and change its status to **En Route** or **Resolved**. Keep the Supabase service-role key only in server environment settings.
+8. HTTP security headers are configured in `next.config.ts`. API request limits and rate limits are in-memory per server instance; use a shared rate-limit store if globally consistent limits across multiple Vercel instances are required.
 
 ---
 

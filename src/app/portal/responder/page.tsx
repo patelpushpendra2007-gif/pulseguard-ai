@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   BrainCircuit,
   CheckCircle2,
@@ -26,6 +27,8 @@ import type { MapMarkerPoint } from '@/components/LiveIncidentMap';
 import { usePortalAccess } from '@/hooks/useSupabaseProfile';
 import { useDrivingRoute } from '@/hooks/useDrivingRoute';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
+import { setDemoEvaluatorEnabled } from '@/lib/demo/evaluatorMode';
+import type { AlertDispatch, DispatchStatus, RadiusAlert, ResponderUnit } from '@/lib/dispatch';
 import {
   isDemoIncident,
   mergeDemoIncidents,
@@ -43,7 +46,11 @@ import {
 import type { HardwareNode, Incident, IncidentStatus, TriageGuidance } from '@/types/pulseguard';
 
 export default function ResponderPortalPage() {
-  const { loading, profile, session, refreshProfile, authorized } = usePortalAccess('responder');
+  const router = useRouter();
+  const { loading, profile, session, refreshProfile, authorized } = usePortalAccess(
+    'responder',
+    { redirectOnDenied: false }
+  );
 
   const isOnline = Boolean(profile?.is_available);
   const [responderCoords, setResponderCoords] = useState<{
@@ -59,6 +66,15 @@ export default function ResponderPortalPage() {
   const [recentlyClosedIncident, setRecentlyClosedIncident] = useState<Incident | null>(null);
   const [pulseBoxes, setPulseBoxes] = useState<HardwareNode[]>([]);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [responderUnits, setResponderUnits] = useState<ResponderUnit[]>([]);
+  const [selectedResponderId, setSelectedResponderId] = useState(
+    process.env.NEXT_PUBLIC_RESPONDER_ID || ''
+  );
+  const [allNearbyUnits, setAllNearbyUnits] = useState(false);
+  const [radiusDispatches, setRadiusDispatches] = useState<
+    Array<{ dispatch: AlertDispatch; alert: RadiusAlert; responder: ResponderUnit }>
+  >([]);
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
 
   // Gemini Clinical Triage State
   const [triageLoading, setTriageLoading] = useState(false);
@@ -66,9 +82,11 @@ export default function ResponderPortalPage() {
   const [triageGuidance, setTriageGuidance] = useState<TriageGuidance | null>(null);
 
   const knownIncidentIdsRef = useRef<Set<string>>(new Set());
+  const knownRadiusDispatchIdsRef = useRef<Set<string>>(new Set());
+  const hasLoadedRadiusSnapshotRef = useRef(false);
   const hasLoadedIncidentSnapshotRef = useRef(false);
   const alertAudioContextRef = useRef<AudioContext | null>(null);
-  const [alertsMuted, setAlertsMuted] = useState(false);
+  const [alertsMuted, setAlertsMuted] = useState(true);
 
   const getAlertAudioContext = useCallback((): AudioContext | null => {
     if (typeof window === 'undefined') return null;
@@ -164,14 +182,113 @@ export default function ResponderPortalPage() {
     setPulseBoxes((pbData as HardwareNode[]) || []);
   }, [profile, playAlertChime]);
 
+  const loadRadiusDispatches = useCallback(async () => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) {
+      setRadiusDispatches([]);
+      return;
+    }
+
+    const [{ data: unitData, error: unitError }, { data: dispatchData, error: dispatchError }] =
+      await Promise.all([
+        supabase
+          .from('responders')
+          .select('id, name, type, lat, lng, phone, is_available')
+          .eq('is_available', true)
+          .order('name'),
+        supabase
+          .from('alert_dispatches')
+          .select('*')
+          .in('status', ['notified', 'accepted', 'en_route'])
+          .order('notified_at', { ascending: false }),
+      ]);
+
+    if (unitError || dispatchError) {
+      setActionNotice(
+        `Could not load live responder dispatches: ${(unitError || dispatchError)?.message}`
+      );
+      return;
+    }
+
+    const units = (unitData || []) as ResponderUnit[];
+    const dispatches = (dispatchData || []) as AlertDispatch[];
+    setResponderUnits(units);
+    setSelectedResponderId((current) =>
+      current && units.some((unit) => unit.id === current)
+        ? current
+        : units.some((unit) => unit.id === process.env.NEXT_PUBLIC_RESPONDER_ID)
+          ? process.env.NEXT_PUBLIC_RESPONDER_ID || ''
+          : units[0]?.id || ''
+    );
+
+    if (dispatches.length === 0) {
+      setRadiusDispatches([]);
+      knownRadiusDispatchIdsRef.current = new Set();
+      hasLoadedRadiusSnapshotRef.current = true;
+      return;
+    }
+    const alertIds = Array.from(new Set(dispatches.map((dispatch) => dispatch.alert_id)));
+    const responderIds = Array.from(new Set(dispatches.map((dispatch) => dispatch.responder_id)));
+    const [{ data: alertData, error: alertError }, { data: respondersData, error: respondersError }] =
+      await Promise.all([
+        supabase.from('alerts').select('*').in('id', alertIds),
+        supabase
+          .from('responders')
+          .select('id, name, type, lat, lng, phone, is_available')
+          .in('id', responderIds),
+      ]);
+    if (alertError || respondersError) {
+      setActionNotice(
+        `Could not load alert details: ${(alertError || respondersError)?.message}`
+      );
+      return;
+    }
+
+    const alertById = new Map(
+      ((alertData || []) as RadiusAlert[]).map((alert) => [alert.id, alert])
+    );
+    const responderById = new Map(
+      ((respondersData || []) as ResponderUnit[]).map((responder) => [responder.id, responder])
+    );
+    const rows = dispatches.flatMap((dispatch) => {
+      const alert = alertById.get(dispatch.alert_id);
+      const responder = responderById.get(dispatch.responder_id);
+      return alert && responder ? [{ dispatch, alert, responder }] : [];
+    });
+
+    if (hasLoadedRadiusSnapshotRef.current) {
+      for (const row of rows) {
+        if (
+          row.dispatch.status === 'notified' &&
+          !knownRadiusDispatchIdsRef.current.has(row.dispatch.id)
+        ) {
+          playAlertChime();
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            try {
+              new Notification(`Emergency alert: ${row.alert.emergency_type}`, {
+                body: `${row.alert.citizen_name} · ${row.dispatch.distance_km.toFixed(2)} km away`,
+              });
+            } catch {
+              setActionNotice('Browser notifications are unavailable in this browser.');
+            }
+          }
+        }
+      }
+    }
+    knownRadiusDispatchIdsRef.current = new Set(rows.map((row) => row.dispatch.id));
+    hasLoadedRadiusSnapshotRef.current = true;
+    setRadiusDispatches(rows);
+  }, [playAlertChime]);
+
   useEffect(() => subscribeDemoIncidents(() => void loadMeshData()), [loadMeshData]);
 
   useEffect(() => {
     const t = setTimeout(() => {
       void loadMeshData();
+      void loadRadiusDispatches();
     }, 0);
     return () => clearTimeout(t);
-  }, [loadMeshData]);
+  }, [loadMeshData, loadRadiusDispatches]);
 
   // Realtime <2s Code Blue alert subscription
   useEffect(() => {
@@ -187,20 +304,32 @@ export default function ResponderPortalPage() {
           loadMeshData();
         }
       )
-      .subscribe();
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'alerts' },
+        () => void loadRadiusDispatches()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'alert_dispatches' },
+        () => void loadRadiusDispatches()
+      )
+      .subscribe((status) => setRealtimeConnected(status === 'SUBSCRIBED'));
 
     return () => {
-      supabase.removeChannel(channel);
+      void supabase.removeChannel(channel);
+      setRealtimeConnected(false);
     };
-  }, [profile, loadMeshData]);
+  }, [profile, loadMeshData, loadRadiusDispatches]);
 
   useEffect(() => {
     if (!profile) return;
     const pollId = window.setInterval(() => {
       void loadMeshData();
+      void loadRadiusDispatches();
     }, 3000);
     return () => window.clearInterval(pollId);
-  }, [loadMeshData, profile]);
+  }, [loadMeshData, loadRadiusDispatches, profile]);
 
   const activeAssignedIncident = useMemo(
     () =>
@@ -419,6 +548,51 @@ export default function ResponderPortalPage() {
     await loadMeshData();
   };
 
+  const handleRadiusDispatchStatus = async (
+    item: { dispatch: AlertDispatch; alert: RadiusAlert },
+    nextStatus: DispatchStatus
+  ) => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) {
+      setActionNotice('Supabase is unavailable. Reconnect before updating this dispatch.');
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const { data: updatedDispatch, error: dispatchError } = await supabase
+      .from('alert_dispatches')
+      .update({
+        status: nextStatus,
+        responded_at: nextStatus === 'accepted' ? now : item.dispatch.responded_at ?? now,
+      })
+      .eq('id', item.dispatch.id)
+      .eq('status', item.dispatch.status)
+      .select('*')
+      .maybeSingle();
+    if (dispatchError) {
+      setActionNotice(`Could not update responder dispatch: ${dispatchError.message}`);
+      return;
+    }
+    if (!updatedDispatch) {
+      setActionNotice('This dispatch changed on another device. The live status has been refreshed.');
+      await loadRadiusDispatches();
+      return;
+    }
+
+    const { error: alertError } = await supabase
+      .from('alerts')
+      .update({ status: nextStatus })
+      .eq('id', item.alert.id);
+    if (alertError) {
+      setActionNotice(
+        `Dispatch updated, but alert status could not be synchronized: ${alertError.message}`
+      );
+    } else {
+      setActionNotice(`Dispatch status updated to ${nextStatus.replace('_', ' ')}.`);
+    }
+    await loadRadiusDispatches();
+  };
+
   const handleRunGeminiTriage = async (incident: Incident) => {
     setTriageLoading(true);
     setTriageNotice(null);
@@ -500,6 +674,16 @@ export default function ResponderPortalPage() {
       .sort((a, b) => (a.distM ?? 0) - (b.distM ?? 0));
   }, [incidents, responderCoords, radiusOnly2Km]);
 
+  const visibleRadiusDispatches = useMemo(
+    () =>
+      radiusDispatches.filter(
+        ({ dispatch, responder }) =>
+          dispatch.distance_km <= 2 &&
+          (allNearbyUnits || responder.id === selectedResponderId)
+      ),
+    [allNearbyUnits, radiusDispatches, selectedResponderId]
+  );
+
   const emergencyTriageIncident = activeAssignedIncident ?? activeAlerts[0]?.incident ?? null;
   const stepperIncident =
     activeAssignedIncident ?? activeAlerts[0]?.incident ?? recentlyClosedIncident;
@@ -576,8 +760,35 @@ export default function ResponderPortalPage() {
 
   if (!authorized) {
     return (
-      <div className="min-h-screen bg-[#05080F] p-8 text-center text-sm text-slate-300">
-        {loading ? 'Loading your account...' : 'Redirecting to your assigned portal...'}
+      <div className="flex min-h-screen items-center justify-center bg-[#05080F] p-6 text-slate-200">
+        <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0B1120] p-6 text-center">
+          <Stethoscope className="mx-auto h-8 w-8 text-emerald-300" />
+          <h1 className="mt-3 text-lg font-bold text-white">Responder Mesh access</h1>
+          <p className="mt-2 text-sm text-slate-400">
+            {loading
+              ? 'Loading your account...'
+              : 'Sign in with a Responder profile, or use Demo Mode to test the live dispatch mesh.'}
+          </p>
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setDemoEvaluatorEnabled(true);
+                router.replace('/portal/responder');
+              }}
+              className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-500"
+            >
+              Open Responder Demo
+            </button>
+            <button
+              type="button"
+              onClick={() => router.push('/auth')}
+              className="rounded-lg border border-slate-700 px-4 py-2 text-sm font-semibold text-slate-200 hover:border-cyan-500"
+            >
+              Sign in / Register
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -622,6 +833,34 @@ export default function ResponderPortalPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
+              <span
+                className={`rounded-full border px-2.5 py-1 font-mono text-[10px] ${
+                  realtimeConnected
+                    ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-200'
+                    : 'border-amber-500/40 bg-amber-950/40 text-amber-200'
+                }`}
+              >
+                {realtimeConnected ? 'Realtime Connected' : 'Reconnecting'}
+              </span>
+              <label className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-slate-300">
+                Responder unit
+                <select
+                  aria-label="Active responder unit"
+                  value={selectedResponderId}
+                  onChange={(event) => {
+                    setSelectedResponderId(event.target.value);
+                    setAllNearbyUnits(false);
+                  }}
+                  className="max-w-48 bg-transparent text-xs text-white outline-none"
+                >
+                  {responderUnits.length === 0 && <option value="">No available units</option>}
+                  {responderUnits.map((unit) => (
+                    <option key={unit.id} value={unit.id}>
+                      {unit.name} · {unit.type}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <button
                 type="button"
                 onClick={() => setRadiusOnly2Km((prev) => !prev)}
@@ -640,8 +879,20 @@ export default function ResponderPortalPage() {
                 onClick={() => {
                   if (alertsMuted) {
                     const context = getAlertAudioContext();
-                    if (context?.state === 'suspended') {
-                      void context.resume().catch(() => undefined);
+                    if (!context) {
+                      setActionNotice('Web Audio is unavailable. Use the browser notification option instead.');
+                    } else if (context.state === 'suspended') {
+                      void context.resume().catch(() => {
+                        setActionNotice('Allow audio playback in this browser to hear emergency alerts.');
+                      });
+                    }
+                    if (
+                      typeof Notification !== 'undefined' &&
+                      Notification.permission === 'default'
+                    ) {
+                      void Notification.requestPermission().catch(() => {
+                        setActionNotice('Browser notification permission could not be requested.');
+                      });
                     }
                   }
                   setAlertsMuted((muted) => !muted);
@@ -653,7 +904,7 @@ export default function ResponderPortalPage() {
                 }`}
               >
                 {alertsMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-                Alert audio {alertsMuted ? 'muted' : 'on'}
+                {alertsMuted ? 'Enable Alert Sound' : 'Alert sound enabled'}
               </button>
 
               <button
@@ -677,6 +928,143 @@ export default function ResponderPortalPage() {
               <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
               <span>{actionNotice}</span>
             </div>
+          )}
+        </section>
+
+        <section className="space-y-3 rounded-2xl border-2 border-red-500/40 bg-red-950/10 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-mono text-xs font-bold text-red-300">
+                URGENT 2 KM RADIUS DISPATCHES ({visibleRadiusDispatches.length})
+              </h2>
+              <p className="mt-1 text-[11px] text-slate-400">
+                Incoming alerts are stored in Supabase and synchronized between devices.
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-pressed={allNearbyUnits}
+              onClick={() => setAllNearbyUnits((value) => !value)}
+              className={`rounded-lg border px-3 py-2 font-mono text-[10px] font-semibold ${
+                allNearbyUnits
+                  ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
+                  : 'border-slate-700 bg-slate-900 text-slate-300'
+              }`}
+            >
+              {allNearbyUnits ? 'Showing All Nearby Units' : 'Show All Nearby Units (2 km)'}
+            </button>
+          </div>
+
+          {visibleRadiusDispatches.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-5 text-center text-xs text-slate-400">
+              {radiusDispatches.length
+                ? 'No alerts are assigned to this unit. Select another unit or show all nearby units.'
+                : 'No active 2 km radius alerts right now.'}
+            </div>
+          ) : (
+            visibleRadiusDispatches.map(({ dispatch, alert, responder }) => {
+              const medical =
+                alert.medical_profile && typeof alert.medical_profile === 'object'
+                  ? alert.medical_profile
+                  : {};
+              const bloodGroup =
+                typeof medical.blood_group === 'string' ? medical.blood_group : 'Not provided';
+              const allergies =
+                typeof medical.allergies === 'string' ? medical.allergies : 'Not provided';
+              const emergencyContact =
+                typeof medical.emergency_contact_name === 'string'
+                  ? medical.emergency_contact_name
+                  : 'Not provided';
+              const emergencyPhone =
+                typeof medical.emergency_contact_phone === 'string'
+                  ? medical.emergency_contact_phone
+                  : 'Not provided';
+              const distance =
+                dispatch.distance_km < 1
+                  ? `${Math.round(dispatch.distance_km * 1000)} m away`
+                  : `${dispatch.distance_km.toFixed(2)} km away`;
+              return (
+                <article
+                  key={dispatch.id}
+                  className="rounded-xl border border-red-500/50 bg-[#0B1120] p-4 shadow-lg shadow-red-950/20"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <span className="rounded bg-red-600 px-2 py-1 font-mono text-[10px] font-bold text-white">
+                        URGENT · {alert.emergency_type}
+                      </span>
+                      <h3 className="mt-2 text-lg font-bold text-white">{alert.citizen_name}</h3>
+                      <p className="mt-1 font-mono text-xs text-emerald-200">
+                        {distance} · {responder.name}
+                      </p>
+                    </div>
+                    <span className="rounded-full border border-amber-500/40 bg-amber-950/30 px-2.5 py-1 font-mono text-[10px] uppercase text-amber-200">
+                      {dispatch.status.replace('_', ' ')}
+                    </span>
+                  </div>
+                  <div className="mt-3 grid gap-2 text-xs text-slate-300 sm:grid-cols-2">
+                    <span>
+                      Blood group: <strong className="text-red-200">{bloodGroup}</strong>
+                    </span>
+                    <span>
+                      Allergies: <strong className="text-amber-200">{allergies}</strong>
+                    </span>
+                    <span>
+                      ICE contact:{' '}
+                      <strong className="text-white">
+                        {emergencyContact} · {emergencyPhone}
+                      </strong>
+                    </span>
+                    <span>
+                      Location: {alert.lat.toFixed(6)}, {alert.lng.toFixed(6)}
+                    </span>
+                  </div>
+                  <a
+                    href={`https://www.google.com/maps?q=${alert.lat},${alert.lng}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-3 inline-flex text-xs font-semibold text-cyan-300 underline"
+                  >
+                    Open citizen location in Google Maps
+                  </a>
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    {dispatch.status === 'notified' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleRadiusDispatchStatus({ dispatch, alert }, 'accepted')
+                        }
+                        className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-500"
+                      >
+                        Accept Dispatch
+                      </button>
+                    )}
+                    {dispatch.status === 'accepted' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleRadiusDispatchStatus({ dispatch, alert }, 'en_route')
+                        }
+                        className="rounded-lg bg-cyan-600 px-3 py-2 text-xs font-bold text-white hover:bg-cyan-500"
+                      >
+                        En Route
+                      </button>
+                    )}
+                    {['accepted', 'en_route'].includes(dispatch.status) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleRadiusDispatchStatus({ dispatch, alert }, 'resolved')
+                        }
+                        className="rounded-lg border border-emerald-500/50 bg-emerald-950/40 px-3 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-900/50"
+                      >
+                        Mark Resolved
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            })
           )}
         </section>
 

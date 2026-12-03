@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { normalizeSupabaseUrl } from '@/lib/supabase/url';
 
 let browserClient: SupabaseClient | null = null;
 const DEFAULT_SUPABASE_URL = 'https://cdqmwcyvorsopwfcokfg.supabase.co';
@@ -21,7 +22,9 @@ function isValidAnonKey(value: string | undefined): value is string {
 }
 
 export function isSupabaseClientConfigured(): boolean {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL || DEFAULT_SUPABASE_URL;
+  const url = normalizeSupabaseUrl(
+    process.env.NEXT_PUBLIC_SUPABASE_URL || DEFAULT_SUPABASE_URL
+  );
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   return isValidHttpUrl(url) && isValidAnonKey(anonKey);
 }
@@ -30,14 +33,16 @@ export function getSupabaseBrowserClient(): SupabaseClient | null {
   if (typeof window === 'undefined') return null;
   if (browserClient) return browserClient;
 
-  const configuredUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || DEFAULT_SUPABASE_URL;
+  const configuredUrl = normalizeSupabaseUrl(
+    process.env.NEXT_PUBLIC_SUPABASE_URL || DEFAULT_SUPABASE_URL
+  );
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
   if (!isValidHttpUrl(configuredUrl) || !isValidAnonKey(anonKey)) {
     return null;
   }
 
-  browserClient = createClient(`${window.location.origin}/supabase-proxy`, anonKey, {
+  browserClient = createClient(configuredUrl, anonKey, {
     auth: {
       persistSession: true,
       autoRefreshToken: true,

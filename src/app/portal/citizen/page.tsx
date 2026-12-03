@@ -37,6 +37,7 @@ import MedicalQrCard, {
 import { usePortalAccess } from '@/hooks/useSupabaseProfile';
 import { useDrivingRoute } from '@/hooks/useDrivingRoute';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
+import type { AlertDispatch, RadiusAlert, ResponderUnit } from '@/lib/dispatch';
 import {
   sealEmergencyPacket,
   verifyAndUnpack64ByteFrame,
@@ -78,6 +79,8 @@ type IncidentTimelineInput = Pick<
   | 'closed_at'
 >;
 
+const DEMO_FALLBACK_COORDINATES = { lat: 32.6228, lng: 75.0124 };
+
 function toIncidentTimeline(incident: IncidentTimelineInput): IncidentTimelineData {
   return {
     status: incident.status,
@@ -108,6 +111,7 @@ export default function CitizenPortalPage() {
     profile,
     refreshProfile,
     authorized,
+    demoEvaluatorMode,
   } = usePortalAccess('citizen');
 
   const [powerState, setPowerState] = useState<PowerEngineState>('IDLE_SLEEP');
@@ -181,6 +185,41 @@ export default function CitizenPortalPage() {
   } | null>(null);
   const [dispatching, setDispatching] = useState(false);
   const [dispatchNotice, setDispatchNotice] = useState<string | null>(null);
+  const [radiusAlert, setRadiusAlert] = useState<RadiusAlert | null>(null);
+  const [alertResponders, setAlertResponders] = useState<
+    Array<ResponderUnit & { distance_km: number }>
+  >([]);
+  const [radiusDispatches, setRadiusDispatches] = useState<AlertDispatch[]>([]);
+  const [alertRealtimeConnected, setAlertRealtimeConnected] = useState(false);
+  const [seedNotice, setSeedNotice] = useState<string | null>(null);
+
+  const seedNearbyResponders = useCallback(async () => {
+    setSeedNotice(null);
+    const lat = gpsCoords?.lat ?? DEMO_FALLBACK_COORDINATES.lat;
+    const lng = gpsCoords?.lng ?? DEMO_FALLBACK_COORDINATES.lng;
+    try {
+      const response = await fetch('/api/responders/seed-nearby', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(session?.access_token
+            ? { Authorization: `Bearer ${session.access_token}` }
+            : {}),
+        },
+        body: JSON.stringify({ lat, lng }),
+      });
+      const result = (await response.json()) as {
+        totalSeeded?: number;
+        error?: string;
+      };
+      if (!response.ok) throw new Error(result.error || 'Could not seed nearby responder units.');
+      setSeedNotice(
+        `${result.totalSeeded ?? 0} test responder units are available near ${lat.toFixed(5)}, ${lng.toFixed(5)}.`
+      );
+    } catch (error) {
+      setSeedNotice(error instanceof Error ? error.message : 'Could not seed nearby responders.');
+    }
+  }, [gpsCoords, session]);
 
   const playCountdownBeep = useCallback(() => {
     if (typeof window === 'undefined') return;
@@ -386,6 +425,63 @@ export default function CitizenPortalPage() {
     };
   }, [profile]);
 
+  const activeRadiusAlertId = radiusAlert?.id;
+
+  useEffect(() => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !activeRadiusAlertId) return;
+
+    const refreshRadiusAlert = async () => {
+      const [{ data: alertData, error: alertError }, { data: dispatchData, error: dispatchError }] =
+        await Promise.all([
+          supabase.from('alerts').select('*').eq('id', activeRadiusAlertId).maybeSingle(),
+          supabase.from('alert_dispatches').select('*').eq('alert_id', activeRadiusAlertId),
+        ]);
+      if (alertError || dispatchError) {
+        setDispatchNotice(
+          `Could not refresh live responder status: ${(alertError || dispatchError)?.message}`
+        );
+        return;
+      }
+      if (alertData) setRadiusAlert(alertData as RadiusAlert);
+      setRadiusDispatches((dispatchData || []) as AlertDispatch[]);
+    };
+
+    const channel = supabase
+      .channel(`citizen-radius-alert-${activeRadiusAlertId}`)
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'alerts', filter: `id=eq.${activeRadiusAlertId}` },
+        (payload) => setRadiusAlert(payload.new as RadiusAlert)
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'alert_dispatches',
+          filter: `alert_id=eq.${activeRadiusAlertId}`,
+        },
+        (payload) => {
+          const next = payload.new as AlertDispatch;
+          if (!next.id) return;
+          setRadiusDispatches((current) => [
+            ...current.filter((dispatch) => dispatch.id !== next.id),
+            next,
+          ]);
+        }
+      )
+      .subscribe((status) => setAlertRealtimeConnected(status === 'SUBSCRIBED'));
+    void refreshRadiusAlert();
+    const pollId = window.setInterval(() => void refreshRadiusAlert(), 3000);
+
+    return () => {
+      window.clearInterval(pollId);
+      setAlertRealtimeConnected(false);
+      void supabase.removeChannel(channel);
+    };
+  }, [activeRadiusAlertId]);
+
   useEffect(() => {
     if (!profile) return;
     const pollId = window.setInterval(() => {
@@ -428,12 +524,81 @@ export default function CitizenPortalPage() {
           });
         }
 
-        if (!coords) {
+        coords ??= {
+          ...DEMO_FALLBACK_COORDINATES,
+          accuracyM: 0,
+          geohash: encodeGeoHash(
+            DEMO_FALLBACK_COORDINATES.lat,
+            DEMO_FALLBACK_COORDINATES.lng,
+            7
+          ),
+          updatedAt: 'Demo fallback',
+        };
+
+        let radiusDispatchSummary = '';
+        let radiusDispatchError: string | null = null;
+        try {
+          const response = await fetch('/api/alerts/trigger', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(session?.access_token
+                ? { Authorization: `Bearer ${session.access_token}` }
+                : {}),
+            },
+            body: JSON.stringify({
+              lat: coords.lat,
+              lng: coords.lng,
+              emergencyType: triggerType,
+              citizenName: profile.full_name,
+              radiusKm: 2,
+              medicalProfile: {
+                blood_group: profile.blood_group,
+                allergies: profile.allergies,
+                medical_conditions: profile.medical_conditions,
+                emergency_contact_name: profile.emergency_contact_name,
+                emergency_contact_phone: profile.emergency_contact_phone,
+              },
+            }),
+          });
+          const result = (await response.json()) as {
+            alert?: RadiusAlert;
+            matchedResponders?: Array<ResponderUnit & { distance_km: number }>;
+            totalNotified?: number;
+            radiusKm?: number;
+            dispatches?: AlertDispatch[];
+            error?: string;
+          };
+          if (!response.ok || !result.alert) {
+            throw new Error(result.error || 'The 2 km responder dispatch could not be completed.');
+          }
+          setRadiusAlert(result.alert);
+          setAlertResponders(result.matchedResponders || []);
+          setRadiusDispatches(result.dispatches || []);
+          try {
+            window.localStorage.setItem('pulseguard:last-radius-alert', result.alert.id);
+          } catch {
+            setDispatchNotice('Alert created; this browser could not save its local alert reference.');
+          }
+          radiusDispatchSummary = `Alert ${result.alert.id} dispatched to ${
+            result.totalNotified ?? 0
+          } responder(s) within ${result.radiusKm ?? 2} km.`;
+        } catch (error) {
+          radiusDispatchError =
+            error instanceof Error ? error.message : 'The 2 km responder dispatch failed.';
+        }
+
+        if (!session && demoEvaluatorMode) {
+          setPowerState('CODE_BLUE_ACTIVE');
           setDispatchNotice(
-            'Real GPS coordinates unavailable. Grant Location permission in your browser to transmit Code Blue SOS.'
+            radiusDispatchError
+              ? `Demo alert failed: ${radiusDispatchError}`
+              : `${radiusDispatchSummary} Location ${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}.`
           );
-          setDispatching(false);
           return;
+        }
+        if (radiusDispatchError && !navigator.onLine) {
+          setDispatchNotice(`2 km alert service unavailable offline: ${radiusDispatchError}`);
         }
 
         const medicalSummary = `${profile.id}|${profile.blood_group || 'UNREPORTED'}|${profile.allergies || 'UNREPORTED'}`;
@@ -592,17 +757,34 @@ export default function CitizenPortalPage() {
           }
           setDispatchNotice(
             mailJson.sent
-              ? `Code Blue dispatched (${triggerType}) + Resend email alert sent to ${profile.emergency_contact_email}.`
-              : `Code Blue dispatched (${triggerType}). ${mailJson.message || ''}`
+              ? `${radiusDispatchSummary} Code Blue (${triggerType}) + Resend email alert sent to ${profile.emergency_contact_email}.${radiusDispatchError ? ` 2 km dispatch failed: ${radiusDispatchError}` : ''}`
+              : `${radiusDispatchSummary} Code Blue (${triggerType}). ${mailJson.message || ''}${radiusDispatchError ? ` 2 km dispatch failed: ${radiusDispatchError}` : ''}`
           );
         } else {
-          setDispatchNotice(`Code Blue dispatched (${triggerType}) to GeoHash ${coords.geohash}.`);
+          setDispatchNotice(
+            `${radiusDispatchSummary || `Code Blue dispatched (${triggerType}) to GeoHash ${coords.geohash}.`}${
+              radiusDispatchError ? ` 2 km dispatch failed: ${radiusDispatchError}` : ''
+            }`
+          );
         }
+      } catch (error) {
+        setDispatchNotice(
+          error instanceof Error ? `SOS dispatch failed: ${error.message}` : 'SOS dispatch failed unexpectedly.'
+        );
       } finally {
         setDispatching(false);
       }
     },
-    [demoHeartRate, demoMode, dispatching, gpsCoords, liveTelemetry, profile, session?.access_token]
+    [
+      demoEvaluatorMode,
+      demoHeartRate,
+      demoMode,
+      dispatching,
+      gpsCoords,
+      liveTelemetry,
+      profile,
+      session,
+    ]
   );
 
   // Real 5-Second Cancelable Haptic Countdown for autonomous triggers
@@ -1130,6 +1312,19 @@ export default function CitizenPortalPage() {
                     </p>
                   </div>
                 )}
+                {demoEvaluatorMode && (
+                  <div className="flex flex-col gap-1">
+                    <button
+                      type="button"
+                      disabled={dispatching}
+                      onClick={() => void seedNearbyResponders()}
+                      className="rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3 py-2 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-900/40 disabled:opacity-50"
+                    >
+                      Seed Test Units Within 2 km Here
+                    </button>
+                    {seedNotice && <span role="status" className="text-[10px] text-slate-300">{seedNotice}</span>}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1190,6 +1385,61 @@ export default function CitizenPortalPage() {
           {dispatchNotice && (
             <div className="mt-4 rounded-xl border border-cyan-500/40 bg-cyan-950/30 p-3 text-xs text-cyan-100">
               {dispatchNotice}
+            </div>
+          )}
+
+          {radiusAlert && (
+            <div className="mt-3 rounded-xl border border-red-500/40 bg-red-950/20 p-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-white">2 km Responder Dispatch</h2>
+                  <p className="mt-1 break-all font-mono text-[10px] text-slate-400">
+                    Alert ID: {radiusAlert.id}
+                  </p>
+                </div>
+                <span className="rounded-full border border-emerald-500/30 bg-emerald-950/40 px-2 py-1 font-mono text-[10px] text-emerald-200">
+                  {alertRealtimeConnected ? 'Realtime Connected' : 'Realtime Reconnecting'}
+                </span>
+              </div>
+              <p className="mt-2 font-mono text-xs text-slate-200">
+                {radiusAlert.lat.toFixed(6)}, {radiusAlert.lng.toFixed(6)} · {radiusAlert.emergency_type} ·{' '}
+                Status: <strong className="uppercase text-amber-200">{radiusAlert.status}</strong>
+              </p>
+              <p className="mt-1 text-[11px] text-slate-400">
+                {alertResponders.length} responder unit(s) notified within {radiusAlert.radius_km} km.
+              </p>
+              {alertResponders.length > 0 ? (
+                <ul className="mt-2 space-y-1">
+                  {alertResponders.map((responder) => {
+                    const dispatch = radiusDispatches.find(
+                      (item) => item.responder_id === responder.id
+                    );
+                    return (
+                      <li
+                        key={responder.id}
+                        className="flex flex-wrap justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs"
+                      >
+                        <span className="text-white">{responder.name} · {responder.type}</span>
+                        <span className="font-mono text-emerald-200">
+                          {responder.distance_km.toFixed(2)} km · {(dispatch?.status || 'notified').replace('_', ' ')}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="mt-2 text-xs text-amber-200">
+                  No available responders were found within 2 km. Seed nearby test units in Demo Mode.
+                </p>
+              )}
+              <a
+                href={`https://www.google.com/maps?q=${radiusAlert.lat},${radiusAlert.lng}`}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-3 inline-flex text-xs font-semibold text-cyan-300 underline"
+              >
+                Open alert coordinates in Google Maps
+              </a>
             </div>
           )}
 

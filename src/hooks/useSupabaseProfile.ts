@@ -151,7 +151,10 @@ function buildEvaluatorProfile(role: UserRole): Profile {
   } as unknown as Profile;
 }
 
-export function usePortalAccess(allowedRole: UserRole | readonly UserRole[]) {
+export function usePortalAccess(
+  allowedRole: UserRole | readonly UserRole[],
+  options: { redirectOnDenied?: boolean } = {}
+) {
   const router = useRouter();
   const state = useSupabaseProfile();
   const allowedRoles = Array.isArray(allowedRole) ? allowedRole : [allowedRole];
@@ -165,6 +168,7 @@ export function usePortalAccess(allowedRole: UserRole | readonly UserRole[]) {
   const evaluatorCapablePortal = allowedRoles.some((role) =>
     ALL_EVALUATOR_ROLES.includes(role)
   );
+  const redirectOnDenied = options.redirectOnDenied ?? true;
   const demoEvaluatorAccess = demoEvaluatorMode && evaluatorCapablePortal && !roleAuthorized;
   const authorized = roleAuthorized || demoEvaluatorAccess;
   const effectiveProfile = demoEvaluatorAccess
@@ -172,6 +176,7 @@ export function usePortalAccess(allowedRole: UserRole | readonly UserRole[]) {
     : state.profile;
 
   useEffect(() => {
+    if (!redirectOnDenied) return;
     if (state.loading) return;
     if (evaluatorCapablePortal && isDemoEvaluatorEnabled()) return;
     if (!state.profile) {
@@ -183,6 +188,7 @@ export function usePortalAccess(allowedRole: UserRole | readonly UserRole[]) {
     allowedRoleKey,
     demoEvaluatorMode,
     evaluatorCapablePortal,
+    redirectOnDenied,
     router,
     state.loading,
     state.profile,

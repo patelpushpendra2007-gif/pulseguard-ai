@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { normalizeSupabaseUrl } from '@/lib/supabase/url';
 
 function isValidHttpUrl(value: string | undefined): value is string {
   if (!value) return false;
@@ -19,7 +20,9 @@ function isConfiguredKey(value: string | undefined): value is string {
 }
 
 export function getSupabaseServerClient(accessToken?: string): SupabaseClient | null {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+    ? normalizeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL)
+    : undefined;
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
   if (!isValidHttpUrl(url) || !isConfiguredKey(anonKey)) {
@@ -42,7 +45,9 @@ export function getSupabaseServerClient(accessToken?: string): SupabaseClient | 
 }
 
 export function getSupabaseAdminClient(): SupabaseClient | null {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+    ? normalizeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL)
+    : undefined;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
   if (!isValidHttpUrl(url) || !isConfiguredKey(serviceKey)) {

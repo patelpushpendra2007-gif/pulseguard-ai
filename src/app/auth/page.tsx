@@ -35,12 +35,23 @@ export default function AuthPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const isEvaluatorRole = role === 'dispatcher' || role === 'admin';
+  const responderRoleWarning =
+    profile && role === 'responder' && profile.role !== 'responder'
+      ? 'This account does not have a Responder profile. Apply with Responder selected, or enable Demo Evaluator Mode to enter the responder mesh.'
+      : null;
 
   useEffect(() => {
     if (profile) {
+      if (
+        role === 'responder' &&
+        profile.role !== 'responder' &&
+        (mode === 'signin' || mode === 'signup')
+      ) {
+        return;
+      }
       router.replace(ROLE_DEFAULT_ROUTE[profile.role]);
     }
-  }, [profile, router]);
+  }, [mode, profile, role, router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -64,12 +75,34 @@ export default function AuthPage() {
     setSubmitting(true);
     try {
       if (mode === 'signin') {
-        const { error } = await supabase.auth.signInWithPassword({
+        const { data, error } = await supabase.auth.signInWithPassword({
           email: email.trim(),
           password,
         });
         if (error) throw error;
+        if (!data.user) throw new Error('Supabase authentication did not return a user.');
+        const { data: savedProfile, error: profileLookupError } = await supabase
+          .from('profiles')
+          .select('id, role')
+          .eq('id', data.user.id)
+          .maybeSingle();
+        if (profileLookupError) {
+          throw new Error(`Signed in, but your profile could not be loaded: ${profileLookupError.message}`);
+        }
+        if (!savedProfile) {
+          throw new Error(
+            'Signed in, but your Supabase profile row is missing. Run the PulseGuard schema and Task 1 migration, then try again.'
+          );
+        }
+        if (role === 'responder' && savedProfile.role !== 'responder') {
+          setErrorMsg(
+            'This account is not provisioned as a Responder. Select Responder when registering, or use the one-click Responder Demo.'
+          );
+          await refreshProfile();
+          return;
+        }
         await refreshProfile();
+        router.replace(ROLE_DEFAULT_ROUTE[savedProfile.role as UserRole]);
       } else {
         // Generate real user public ECDH P-256 key on signup
         let ecdhPublicKeyJwk: JsonWebKey | null = null;
@@ -103,10 +136,34 @@ export default function AuthPage() {
         if (error) throw error;
 
         if (data.session?.user) {
-          await supabase
+          const { data: updatedProfile, error: profileUpdateError } = await supabase
             .from('profiles')
             .update({ ecdh_public_key_jwk: ecdhPublicKeyJwk })
-            .eq('id', data.session.user.id);
+            .eq('id', data.session.user.id)
+            .select('id')
+            .maybeSingle();
+          if (profileUpdateError || !updatedProfile) {
+            throw new Error(
+              profileUpdateError?.message ||
+                'Your account was created, but the Supabase profile row is missing. Run the required SQL schema and migration.'
+            );
+          }
+          const { data: provisionedProfile, error: profileLookupError } = await supabase
+            .from('profiles')
+            .select('role')
+            .eq('id', data.session.user.id)
+            .maybeSingle();
+          if (profileLookupError || !provisionedProfile) {
+            throw new Error(
+                profileLookupError?.message ||
+                  'Your account was created, but Supabase did not provision a profile row.'
+            );
+          }
+          if (provisionedProfile.role !== role) {
+            throw new Error(
+                'Your account exists, but its selected role was not provisioned. Run the latest PulseGuard SQL migration, then contact an administrator if this continues.'
+            );
+          }
           await refreshProfile();
         } else {
           setInfoMsg(
@@ -135,8 +192,8 @@ export default function AuthPage() {
             {mode === 'signin' ? 'Sign In to PulseGuard AI' : 'Create Authenticated Mesh Identity'}
           </h1>
           <p className="mt-1 text-xs text-slate-400">
-            Account roles are provisioned by Supabase and protected by PostgreSQL RLS. Evaluator
-            previews never change database roles or bypass RLS.
+          Citizen and Responder accounts are stored in Supabase profiles. Dispatcher and Admin
+          roles remain administrator-provisioned; Demo Evaluator Mode uses a separate demo identity.
           </p>
 
           <section className="mt-5 rounded-xl border border-amber-500/30 bg-amber-950/15 p-4">
@@ -144,11 +201,23 @@ export default function AuthPage() {
               <div>
                 <h2 className="text-sm font-bold text-amber-100">Demo Evaluator Mode</h2>
                 <p className="mt-1 max-w-md text-[11px] leading-4 text-slate-400">
-                  Opens read-only previews for Portals C, D, and E using synthetic fallback data.
-                  Citizen and responder accounts still use their normal authentication and RLS.
+                  Opens synthetic demo identities for the portals without changing Supabase roles.
+                  Enable it on both devices to test the live responder mesh without signing in.
                 </p>
               </div>
-              <DemoEvaluatorToggle onEnabled={() => router.push('/portal/command')} />
+              <div className="flex flex-wrap gap-2">
+                <DemoEvaluatorToggle onEnabled={() => router.push('/portal/responder')} />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDemoEvaluatorEnabled(true);
+                    router.push('/portal/responder');
+                  }}
+                  className="rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-900/40"
+                >
+                  Open Responder Demo
+                </button>
+              </div>
             </div>
           </section>
 
@@ -198,6 +267,19 @@ export default function AuthPage() {
           </div>
 
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+            {mode === 'signin' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-300">Sign in to portal</label>
+                <select
+                  value={role}
+                  onChange={(e) => setRole(e.target.value as UserRole)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none"
+                >
+                  <option value="citizen">Citizen Portal A</option>
+                  <option value="responder">Responder Portal B</option>
+                </select>
+              </div>
+            )}
             {mode === 'signup' && (
               <>
                 {!isEvaluatorRole && (
@@ -215,7 +297,9 @@ export default function AuthPage() {
                 )}
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300">Operational Role</label>
+                  <label className="block text-xs font-medium text-slate-300">
+                    {mode === 'signup' ? 'Operational Role' : 'Open as'}
+                  </label>
                   <select
                     value={role}
                     onChange={(e) => setRole(e.target.value as UserRole)}
@@ -230,7 +314,7 @@ export default function AuthPage() {
                     {isEvaluatorRole
                       ? 'This selection only opens a local preview; no dispatcher/admin role is created or granted.'
                       : role === 'responder'
-                        ? 'Responder credentials are self-reported for review. New accounts receive citizen-only access until an administrator verifies and provisions responder access.'
+                        ? 'Responder details are self-reported and stored in the responder profile. Do not enter credentials you are not authorized to use.'
                       : 'Production dispatcher and administrator roles remain administrator-provisioned.'}
                   </p>
                 </div>
@@ -349,10 +433,10 @@ export default function AuthPage() {
               </div>
             )}
 
-            {errorMsg && (
+            {(errorMsg || responderRoleWarning) && (
               <div className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-950/40 p-3 text-xs text-red-200">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-                <span>{errorMsg}</span>
+                <span>{errorMsg || responderRoleWarning}</span>
               </div>
             )}
 
@@ -376,7 +460,7 @@ export default function AuthPage() {
                     ? role === 'dispatcher'
                       ? 'Open 112 Command Demo'
                       : 'Open IoT & DPDP Demo'
-                    : 'Register & Provision RLS Profile'}
+                    : 'Register Supabase Profile'}
             </button>
           </form>
         </div>
