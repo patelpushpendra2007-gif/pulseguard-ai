@@ -9,7 +9,7 @@ Zero-mock-data **Next.js App Router + TypeScript + Tailwind CSS** Progressive We
   - **Portal B (`/portal/responder`)**: Tier A NMC/NMR and Tier B BLS responder mesh — credential IDs are collected at enrollment but are not independently verified by this app; live availability & GPS, Realtime alerts, nearest PulseBox AED routing, and optional Gemini triage support.
   - **Portal C (`/portal/command`)**: Smart City Police 112 & Triage Command Desk — live Leaflet/OpenStreetMap tactical map, GeoHash clusters, E2EE SHA-256 verification status, dynamic responder ETAs, lifecycle state transitions (`ACTIVE -> DISPATCHED -> EN_ROUTE -> STABILIZED -> CLOSED`), and audit trail.
   - **Portal D (`/portal/governance`)**: Hardware IoT & DPDP Act 2023 Governance Console — register/monitor OBD-II Lite/Pro & PulseBox AED hardware nodes, live webhook pings (`POST /api/iot/telemetry`), explicit consent logs, JSON portability export, and right-to-erasure controls.
-- **Cryptography & Offline Failover**: Native Web Crypto API ephemeral **ECDH P-256 + AES-256-GCM** sealing an exact 24-byte packed telemetry buffer + 12-byte IV + 16-byte GCM tag = **52-byte binary frame (72 Base64 chars)**, IndexedDB Service Worker Background Sync (`public/sw.js`), one-tap native `sms:` URI failover, and Web Bluetooth BLE relay console.
+- **Cryptography & Offline Failover**: Native Web Crypto API ephemeral **ECDH P-256 + AES-256-GCM** sealing a 36-byte packed telemetry buffer (including a truncated SHA-256 device hash) + 12-byte IV + 16-byte GCM tag = **64-byte binary frame (88 Base64 chars)**, IndexedDB Service Worker Background Sync (`public/sw.js`), one-tap native `sms:` URI failover, and Web Bluetooth BLE relay console.
 
 ## Quick Setup
 

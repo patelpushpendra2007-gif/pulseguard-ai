@@ -90,7 +90,7 @@ alter table public.hardware_nodes alter column firmware_version drop default;
 alter table public.hardware_nodes alter column status set default 'OFFLINE';
 
 -- ----------------------------------------------------------------------------
--- 3. INCIDENTS TABLE (Code Blue SOS, Crash Physics, E2EE 52B SMS & Dispatch)
+-- 3. INCIDENTS TABLE (Code Blue SOS, Crash Physics, E2EE 64B SMS & Dispatch)
 -- ----------------------------------------------------------------------------
 create table if not exists public.incidents (
   id uuid primary key default gen_random_uuid(),
@@ -125,7 +125,7 @@ create table if not exists public.incidents (
   omega_deg_s numeric(6,2),
   dtc_code text,
   encrypted_payload_b64 text not null,
-  sms_frame_52b_b64 text not null,
+  sms_frame_64b_b64 text not null,
   payload_sha256 text not null,
   ephemeral_ecdh_pub_jwk jsonb,
   ephemeral_key_revoked boolean not null default false,

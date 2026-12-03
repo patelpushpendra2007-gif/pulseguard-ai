@@ -1,7 +1,7 @@
 // Real IndexedDB Offline SOS Outbox & Background Sync / BLE Mesh Broadcast Utility
 
 const DB_NAME = 'pulseguard-offline-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'sos_outbox';
 
 export interface OfflineSosOutboxItem {
@@ -14,7 +14,7 @@ export interface OfflineSosOutboxItem {
   accessToken: string;
   incidentRow: Record<string, unknown>;
   notifyPayload: Record<string, unknown> | null;
-  smsFrame52BBase64: string;
+  smsFrame64BBase64: string;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -24,10 +24,33 @@ function openDb(): Promise<IDBDatabase> {
       return;
     }
     const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = (event) => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME, { keyPath: 'localId' });
+      }
+      if (event.oldVersion < 2 && db.objectStoreNames.contains(STORE_NAME)) {
+        const store = req.transaction?.objectStore(STORE_NAME);
+        const cursorRequest = store?.openCursor();
+        if (cursorRequest) {
+          cursorRequest.onsuccess = () => {
+            const cursor = cursorRequest.result;
+            if (!cursor) return;
+            const item = cursor.value as OfflineSosOutboxItem & {
+              smsFrame52BBase64?: string;
+            };
+            if (item.smsFrame52BBase64) {
+              item.smsFrame64BBase64 = item.smsFrame52BBase64;
+              delete item.smsFrame52BBase64;
+            }
+            if (item.incidentRow.sms_frame_52b_b64) {
+              item.incidentRow.sms_frame_64b_b64 = item.incidentRow.sms_frame_52b_b64;
+              delete item.incidentRow.sms_frame_52b_b64;
+            }
+            cursor.update(item);
+            cursor.continue();
+          };
+        }
       }
     };
     req.onsuccess = () => resolve(req.result);

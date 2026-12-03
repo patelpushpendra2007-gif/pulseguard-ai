@@ -1,5 +1,5 @@
-// Real Native Web Crypto API (crypto.subtle) E2EE + Exact 52-Byte Binary SMS Frame Engine
-// 24B Packed Telemetry + 12B Random IV + 16B AES-256-GCM Auth Tag = 52 Bytes = 72 Base64 chars
+// Native Web Crypto API E2EE + exact 64-byte AES-256-GCM SMS frame.
+// 36B packed telemetry + 12B IV + 16B auth tag = 64B = 88 Base64 characters.
 
 import type { TriggerType } from '@/types/pulseguard';
 
@@ -27,17 +27,20 @@ export interface PackedTelemetryInput {
   hrBpm: number;
   spo2Pct: number;
   hrvRmssdMs: number;
+  deviceUid: string;
   triggerType: TriggerType;
   offlineQueued: boolean;
 }
 
 export interface SealedEmergencyPacket {
-  smsFrame52BBase64: string;
+  smsFrame64BBase64: string;
   smsFrameByteLength: number;
   smsBase64CharLength: number;
   gsm160HeadroomChars: number;
   encryptedPayloadBase64: string;
   payloadSha256Hex: string;
+  deviceHashHex: string;
+  gcmAuthTagHex: string;
   ephemeralPublicKeyJwk: JsonWebKey;
   ivHex: string;
   medicalHashHex: string;
@@ -126,7 +129,7 @@ export async function createEphemeralEcdhSession(
 }
 
 /**
- * Packs exact 24-byte binary telemetry ArrayBuffer:
+ * Packs exact 36-byte binary telemetry ArrayBuffer:
  * - Bytes 0..3   (4B): Float32 Latitude (BE)
  * - Bytes 4..7   (4B): Float32 Longitude (BE)
  * - Bytes 8..11  (4B): Uint32 Unix Timestamp in seconds (BE)
@@ -135,11 +138,13 @@ export async function createEphemeralEcdhSession(
  * - Byte  21     (1B): Uint8 SpO2 % (0..100)
  * - Byte  22     (1B): Uint8 HRV RMSSD ms (clamped 0..255)
  * - Byte  23     (1B): Uint8 Status/Trigger Flags (low 4 bits = trigger, bit 4 = offline)
+ * - Bytes 24..35 (12B): Truncated SHA-256 hash of the device UID
  */
-export async function pack24ByteTelemetryBuffer(
+export async function pack36ByteTelemetryBuffer(
   input: PackedTelemetryInput
-): Promise<{ buffer: ArrayBuffer; medicalHashHex: string }> {
-  const buf = new ArrayBuffer(24);
+): Promise<{ buffer: ArrayBuffer; medicalHashHex: string; deviceHashHex: string }> {
+  if (!input.deviceUid.trim()) throw new Error('A device UID is required to seal telemetry.');
+  const buf = new ArrayBuffer(36);
   const view = new DataView(buf);
   const bytes = new Uint8Array(buf);
 
@@ -163,13 +168,24 @@ export async function pack24ByteTelemetryBuffer(
   const flags = (triggerCode & 0x0f) | (input.offlineQueued ? 0x10 : 0x00);
   view.setUint8(23, flags);
 
-  return { buffer: buf, medicalHashHex: bytesToHex(medHash8) };
+  const deviceDigest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(input.deviceUid)
+  );
+  const deviceHash12 = new Uint8Array(deviceDigest).slice(0, 12);
+  bytes.set(deviceHash12, 24);
+
+  return {
+    buffer: buf,
+    medicalHashHex: bytesToHex(medHash8),
+    deviceHashHex: bytesToHex(deviceHash12),
+  };
 }
 
 /**
- * Encrypts the 24-byte binary telemetry buffer + rich incident payload with AES-256-GCM
+ * Encrypts the 36-byte binary telemetry buffer + rich incident payload with AES-256-GCM
  * using the incident's ephemeral ECDH-derived session key.
- * Produces an exact 52-byte binary frame (12B IV + 24B ciphertext + 16B GCM auth tag) = 72 Base64 chars.
+ * Produces an exact 64-byte binary frame (12B IV + 36B ciphertext + 16B GCM auth tag) = 88 Base64 chars.
  */
 export async function sealEmergencyPacket(
   input: PackedTelemetryInput,
@@ -177,23 +193,25 @@ export async function sealEmergencyPacket(
   peerPublicKeyJwk?: JsonWebKey | null
 ): Promise<{ packet: SealedEmergencyPacket; session: EphemeralEcdhSession }> {
   const session = await createEphemeralEcdhSession(peerPublicKeyJwk);
-  const { buffer: telemetry24, medicalHashHex } = await pack24ByteTelemetryBuffer(input);
+  const { buffer: telemetry36, medicalHashHex, deviceHashHex } =
+    await pack36ByteTelemetryBuffer(input);
 
-  const iv52 = crypto.getRandomValues(new Uint8Array(12));
-  const aad52 = new TextEncoder().encode('PG-SMS52-V1');
-  const encrypted52Buf = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: iv52, additionalData: aad52, tagLength: 128 },
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const aad = new TextEncoder().encode('PG-SMS64-V1');
+  const encryptedBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
     session.aesKey,
-    telemetry24
+    telemetry36
   );
 
-  // Web Crypto AES-GCM appends the 16-byte auth tag to the 24-byte ciphertext = 40 bytes.
-  const encrypted40 = new Uint8Array(encrypted52Buf);
-  const frame52 = new Uint8Array(52);
-  frame52.set(iv52, 0); // 12B IV
-  frame52.set(encrypted40, 12); // 24B CT + 16B GCM Tag
+  // Web Crypto appends the 16-byte auth tag to the 36-byte ciphertext.
+  const encryptedWithTag = new Uint8Array(encryptedBuf);
+  const frame64 = new Uint8Array(64);
+  frame64.set(iv, 0);
+  frame64.set(encryptedWithTag, 12);
 
-  const smsFrame52BBase64 = bytesToBase64(frame52);
+  const smsFrame64BBase64 = bytesToBase64(frame64);
+  const gcmAuthTagHex = bytesToHex(encryptedWithTag.slice(-16));
 
   // Seal full rich JSON telemetry payload using a separate 12-byte IV
   const ivFull = crypto.getRandomValues(new Uint8Array(12));
@@ -209,30 +227,32 @@ export async function sealEmergencyPacket(
   combinedFull.set(fullCipherBytes, 12);
 
   const encryptedPayloadBase64 = bytesToBase64(combinedFull);
-  const payloadDigest = await crypto.subtle.digest('SHA-256', frame52);
+  const payloadDigest = await crypto.subtle.digest('SHA-256', frame64);
 
   return {
     packet: {
-      smsFrame52BBase64,
-      smsFrameByteLength: frame52.byteLength,
-      smsBase64CharLength: smsFrame52BBase64.length,
-      gsm160HeadroomChars: 160 - smsFrame52BBase64.length,
+      smsFrame64BBase64,
+      smsFrameByteLength: frame64.byteLength,
+      smsBase64CharLength: smsFrame64BBase64.length,
+      gsm160HeadroomChars: 160 - (`PG64:${smsFrame64BBase64}`).length,
       encryptedPayloadBase64,
       payloadSha256Hex: bytesToHex(new Uint8Array(payloadDigest)),
+      deviceHashHex,
+      gcmAuthTagHex,
       ephemeralPublicKeyJwk: session.publicKeyJwk,
-      ivHex: bytesToHex(iv52),
+      ivHex: bytesToHex(iv),
       medicalHashHex,
-      telemetryBreakdownHex: bytesToHex(new Uint8Array(telemetry24)),
+      telemetryBreakdownHex: bytesToHex(new Uint8Array(telemetry36)),
     },
     session,
   };
 }
 
 /**
- * Verifies & decrypts a 52-byte (72-char Base64) AES-256-GCM frame with the active session key.
+ * Verifies & decrypts a 64-byte (88-char Base64) AES-256-GCM frame with the active session key.
  */
-export async function verifyAndUnpack52ByteFrame(
-  smsFrame52BBase64: string,
+export async function verifyAndUnpack64ByteFrame(
+  smsFrame64BBase64: string,
   aesKey: CryptoKey
 ): Promise<{
   lat: number;
@@ -242,16 +262,17 @@ export async function verifyAndUnpack52ByteFrame(
   hrBpm: number;
   spo2Pct: number;
   hrvRmssdMs: number;
+  deviceHashHex: string;
   offlineFlag: boolean;
 }> {
-  const frame52 = base64ToBytes(smsFrame52BBase64);
-  if (frame52.byteLength !== 52) {
-    throw new Error(`Expected 52-byte frame, received ${frame52.byteLength} bytes`);
+  const frame64 = base64ToBytes(smsFrame64BBase64);
+  if (frame64.byteLength !== 64) {
+    throw new Error(`Expected 64-byte frame, received ${frame64.byteLength} bytes`);
   }
 
-  const iv = frame52.slice(0, 12);
-  const ctAndTag = frame52.slice(12); // 40 bytes (24B CT + 16B Tag)
-  const aad = new TextEncoder().encode('PG-SMS52-V1');
+  const iv = frame64.slice(0, 12);
+  const ctAndTag = frame64.slice(12);
+  const aad = new TextEncoder().encode('PG-SMS64-V1');
 
   const plainBuf = await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
@@ -269,16 +290,16 @@ export async function verifyAndUnpack52ByteFrame(
     hrBpm: view.getUint8(20),
     spo2Pct: view.getUint8(21),
     hrvRmssdMs: view.getUint8(22),
+    deviceHashHex: bytesToHex(bytes.slice(24, 36)),
     offlineFlag: Boolean(view.getUint8(23) & 0x10),
   };
 }
 
 export function buildSmsFailoverUri(
   emergencyPhone: string | null | undefined,
-  smsFrame52BBase64: string
+  smsFrame64BBase64: string
 ): string {
   const cleanedPhone = (emergencyPhone || '112').replace(/[^+\d]/g, '') || '112';
-  // Total GSM-7 body <= 80 chars, well inside 160-character single SMS limit
-  const body = `PG52:${smsFrame52BBase64}`;
+  const body = `PG64:${smsFrame64BBase64}`;
   return `sms:${cleanedPhone}?body=${encodeURIComponent(body)}`;
 }

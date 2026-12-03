@@ -109,39 +109,50 @@ function constantTimeSecretValid(provided: string, expected: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-function buildServer52ByteSmsFrame(params: {
+function buildServer64ByteSmsFrame(params: {
   lat: number;
   lng: number;
   deviceUid: string;
   hrBpm: number;
   spo2Pct: number;
   triggerCode: number;
+  medicalProfileSummary: string;
   secretKeySeed: string;
-}): { smsFrame52BBase64: string; encryptedPayloadBase64: string; payloadSha256Hex: string } {
-  const telemetry = Buffer.alloc(24);
+}): { smsFrame64BBase64: string; encryptedPayloadBase64: string; payloadSha256Hex: string } {
+  const telemetry = Buffer.alloc(36);
   telemetry.writeFloatBE(params.lat, 0);
   telemetry.writeFloatBE(params.lng, 4);
   telemetry.writeUInt32BE(Math.floor(Date.now() / 1000) >>> 0, 8);
-  const idHash8 = crypto.createHash('sha256').update(params.deviceUid).digest().subarray(0, 8);
-  idHash8.copy(telemetry, 12);
+  const medicalHash8 = crypto
+    .createHash('sha256')
+    .update(params.medicalProfileSummary)
+    .digest()
+    .subarray(0, 8);
+  medicalHash8.copy(telemetry, 12);
   telemetry.writeUInt8(Math.max(0, Math.min(255, Math.round(params.hrBpm))), 20);
   telemetry.writeUInt8(Math.max(0, Math.min(100, Math.round(params.spo2Pct))), 21);
   telemetry.writeUInt8(0, 22);
   telemetry.writeUInt8(params.triggerCode & 0x0f, 23);
+  const deviceHash12 = crypto
+    .createHash('sha256')
+    .update(params.deviceUid)
+    .digest()
+    .subarray(0, 12);
+  deviceHash12.copy(telemetry, 24);
 
   const key = crypto.createHash('sha256').update(params.secretKeySeed).digest();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(Buffer.from('PG-SMS52-V1'));
+  cipher.setAAD(Buffer.from('PG-SMS64-V1'));
   const ct = Buffer.concat([cipher.update(telemetry), cipher.final()]);
   const tag = cipher.getAuthTag();
-  const frame52 = Buffer.concat([iv, ct, tag]);
-  const smsFrame52BBase64 = frame52.toString('base64');
-  const payloadSha256Hex = crypto.createHash('sha256').update(frame52).digest('hex');
+  const frame64 = Buffer.concat([iv, ct, tag]);
+  const smsFrame64BBase64 = frame64.toString('base64');
+  const payloadSha256Hex = crypto.createHash('sha256').update(frame64).digest('hex');
 
   return {
-    smsFrame52BBase64,
-    encryptedPayloadBase64: smsFrame52BBase64,
+    smsFrame64BBase64,
+    encryptedPayloadBase64: smsFrame64BBase64,
     payloadSha256Hex,
   };
 }
@@ -289,13 +300,14 @@ export async function POST(req: NextRequest) {
       .maybeSingle();
 
     const triggerCode = triggerType === 'PULSEBOX_HARDWARE_SOS' ? 6 : 4;
-    const cryptoPacket = buildServer52ByteSmsFrame({
+    const cryptoPacket = buildServer64ByteSmsFrame({
       lat: body.lat,
       lng: body.lng,
       deviceUid: body.device_uid,
       hrBpm: body.hr_bpm ?? 0,
       spo2Pct: body.spo2_pct ?? 0,
       triggerCode,
+      medicalProfileSummary: `${existingNode.owner_id}|${ownerProfile?.blood_group ?? 'UNREPORTED'}|${ownerProfile?.allergies ?? 'UNREPORTED'}`,
       secretKeySeed: `${expectedSecret}:${body.device_uid}:${nowIso}`,
     });
 
@@ -322,7 +334,7 @@ export async function POST(req: NextRequest) {
         omega_deg_s: body.omega_deg_s == null ? null : crashEval.omegaDegSec,
         dtc_code: body.dtc_code ?? null,
         encrypted_payload_b64: cryptoPacket.encryptedPayloadBase64,
-        sms_frame_52b_b64: cryptoPacket.smsFrame52BBase64,
+        sms_frame_64b_b64: cryptoPacket.smsFrame64BBase64,
         payload_sha256: cryptoPacket.payloadSha256Hex,
         offline_queued: false,
       })

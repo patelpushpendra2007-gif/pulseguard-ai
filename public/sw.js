@@ -1,9 +1,9 @@
 // PulseGuard AI Production Service Worker
-// Handles offline PWA shell resilience & Background Sync of encrypted 52-byte SOS frames in IndexedDB.
+// Handles offline PWA shell resilience & Background Sync of encrypted 64-byte SOS frames in IndexedDB.
 
 const CACHE_NAME = 'pulseguard-shell-v1';
 const DB_NAME = 'pulseguard-offline-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'sos_outbox';
 
 const APP_SHELL_URLS = [
@@ -78,6 +78,23 @@ function openOutboxDb() {
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME, { keyPath: 'localId' });
       }
+      const store = req.transaction.objectStore(STORE_NAME);
+      const cursorRequest = store.openCursor();
+      cursorRequest.onsuccess = () => {
+        const cursor = cursorRequest.result;
+        if (!cursor) return;
+        const item = cursor.value;
+        if (item.smsFrame52BBase64) {
+          item.smsFrame64BBase64 = item.smsFrame52BBase64;
+          delete item.smsFrame52BBase64;
+        }
+        if (item.incidentRow?.sms_frame_52b_b64) {
+          item.incidentRow.sms_frame_64b_b64 = item.incidentRow.sms_frame_52b_b64;
+          delete item.incidentRow.sms_frame_52b_b64;
+        }
+        cursor.update(item);
+        cursor.continue();
+      };
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);

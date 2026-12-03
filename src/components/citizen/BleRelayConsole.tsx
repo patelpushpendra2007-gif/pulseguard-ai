@@ -12,7 +12,7 @@ import { buildSmsFailoverUri } from '@/lib/crypto/e2ee';
 
 interface BleRelayConsoleProps {
   emergencyPhone: string | null;
-  latest52BFrame: string | null;
+  latest64BFrame: string | null;
   latestPayloadSha256: string | null;
 }
 
@@ -22,7 +22,7 @@ const NORDIC_UART_TX_CHAR = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
 
 export default function BleRelayConsole({
   emergencyPhone,
-  latest52BFrame,
+  latest64BFrame,
   latestPayloadSha256,
 }: BleRelayConsoleProps) {
   const [outboxItems, setOutboxItems] = useState<OfflineSosOutboxItem[]>([]);
@@ -45,11 +45,11 @@ export default function BleRelayConsole({
     if (typeof BroadcastChannel !== 'undefined') {
       bc = new BroadcastChannel('pulseguard-ble-zk-relay');
       bc.onmessage = (evt) => {
-        if (evt.data?.frame52b) {
+        if (evt.data?.frame64b) {
           setBleRelayLog((prev) =>
             [
               `[${new Date().toLocaleTimeString()}] Zero-Knowledge Peer Frame Received: ${String(
-                evt.data.frame52b
+                evt.data.frame64b
               )}`,
               ...prev,
             ].slice(0, 8)
@@ -65,14 +65,14 @@ export default function BleRelayConsole({
   }, []);
 
   const handleBroadcastBlePacket = async () => {
-    if (!latest52BFrame) return;
+    if (!latest64BFrame) return;
     setRelayBusy(true);
     try {
       // Broadcast to local Service Worker / PWA tab peer channel
       if (typeof BroadcastChannel !== 'undefined') {
         const bc = new BroadcastChannel('pulseguard-ble-zk-relay');
         bc.postMessage({
-          frame52b: latest52BFrame,
+          frame64b: latest64BFrame,
           sha256: latestPayloadSha256,
           sentAt: new Date().toISOString(),
         });
@@ -103,7 +103,7 @@ export default function BleRelayConsole({
 
       if (!nav.bluetooth) {
         setBleRelayLog((prev) => [
-          `[${new Date().toLocaleTimeString()}] Local PWA channel relayed 52B packet (${latest52BFrame.length} chars). Web Bluetooth GATT requires Chrome/Edge HTTPS.`,
+          `[${new Date().toLocaleTimeString()}] Local PWA channel relayed 64B packet (${latest64BFrame.length} Base64 chars). Web Bluetooth GATT requires Chrome/Edge HTTPS.`,
           ...prev,
         ]);
         return;
@@ -117,11 +117,11 @@ export default function BleRelayConsole({
       if (!server) throw new Error('Failed to open GATT connection');
       const service = await server.getPrimaryService(NORDIC_UART_SERVICE);
       const rxChar = await service.getCharacteristic(NORDIC_UART_RX_CHAR);
-      const payloadBytes = new TextEncoder().encode(`PG52:${latest52BFrame}\n`);
+      const payloadBytes = new TextEncoder().encode(`PG64:${latest64BFrame}\n`);
       await rxChar.writeValue?.(payloadBytes);
 
       setBleRelayLog((prev) => [
-        `[${new Date().toLocaleTimeString()}] Transmitted 52B zero-knowledge frame over BLE GATT to ${device.name || 'Relay Node'}`,
+        `[${new Date().toLocaleTimeString()}] Transmitted 64B zero-knowledge frame over BLE GATT to ${device.name || 'Relay Node'}`,
         ...prev,
       ]);
 
@@ -177,7 +177,7 @@ export default function BleRelayConsole({
         <div>
           <div className="flex items-center gap-2 font-mono text-xs text-amber-400">
             <Radio className="h-4 w-4" />
-            TIER 3 · E2EE 52-BYTE BINARY SMS FAILOVER, INDEXEDDB &amp; BLE RELAY
+            TIER 3 · E2EE 64-BYTE BINARY SMS FAILOVER, INDEXEDDB &amp; BLE RELAY
           </div>
           <h2 className="mt-1 text-base font-bold text-white">
             Zero-Knowledge Offline Survival Stack
@@ -205,18 +205,18 @@ export default function BleRelayConsole({
         </div>
       </div>
 
-      {latest52BFrame ? (
+      {latest64BFrame ? (
         <div className="mt-4 space-y-3 rounded-xl border border-slate-800 bg-slate-950/80 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-mono text-xs font-semibold text-emerald-300">
-              ACTIVE 52-BYTE AES-256-GCM FRAME ({latest52BFrame.length} / 160 GSM-7 chars)
+              ACTIVE 64-BYTE AES-256-GCM FRAME ({latest64BFrame.length} Base64 chars)
             </span>
             <span className="font-mono text-[11px] text-slate-400">
-              Headroom: {160 - latest52BFrame.length} chars free
+              Headroom: {160 - 5 - latest64BFrame.length} chars free
             </span>
           </div>
           <div className="break-all rounded-lg border border-slate-800 bg-[#05080F] p-2.5 font-mono text-xs text-cyan-300">
-            PG52:{latest52BFrame}
+            PG64:{latest64BFrame}
           </div>
           {latestPayloadSha256 && (
             <div className="break-all font-mono text-[11px] text-slate-400">
@@ -226,11 +226,11 @@ export default function BleRelayConsole({
 
           <div className="flex flex-wrap gap-2 pt-1">
             <a
-              href={buildSmsFailoverUri(emergencyPhone, latest52BFrame)}
+              href={buildSmsFailoverUri(emergencyPhone, latest64BFrame)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-amber-500"
             >
               <MessageSquare className="h-3.5 w-3.5" />
-              One-Tap Native 52B SMS Failover ({emergencyPhone || '112'})
+              One-Tap Native 64B SMS Failover ({emergencyPhone || '112'})
             </a>
 
             <button
@@ -241,14 +241,14 @@ export default function BleRelayConsole({
             >
               <Bluetooth className="h-3.5 w-3.5" />
               <Send className="h-3 w-3" />
-              {relayBusy ? 'Relaying...' : 'Broadcast BLE 52B Relay Packet'}
+              {relayBusy ? 'Relaying...' : 'Broadcast BLE 64B Relay Packet'}
             </button>
           </div>
         </div>
       ) : (
         <div className="mt-4 rounded-xl border border-dashed border-slate-800 bg-slate-950/40 p-4 text-xs text-slate-400">
-          No active E2EE 52-byte binary frame generated yet. Triggering SOS seals an exact 24B
-          telemetry struct + 12B random IV + 16B AES-256-GCM tag into 72 Base64 characters.
+          No active E2EE 64-byte binary frame generated yet. Triggering SOS seals a 36B
+          telemetry struct + 12B random IV + 16B AES-256-GCM tag into 88 Base64 characters.
         </div>
       )}
 
@@ -266,7 +266,7 @@ export default function BleRelayConsole({
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#05080F] px-3 py-2 font-mono text-[11px]"
               >
                 <span className="text-slate-300">
-                  {item.createdAt} · PG52:{item.smsFrame52BBase64.slice(0, 18)}...
+                  {item.createdAt} · PG64:{item.smsFrame64BBase64.slice(0, 18)}...
                 </span>
                 <span className={item.synced ? 'text-emerald-400' : 'text-amber-400'}>
                   {item.synced ? `SYNCED (${item.syncedAt})` : 'QUEUED FOR RECONNECT'}

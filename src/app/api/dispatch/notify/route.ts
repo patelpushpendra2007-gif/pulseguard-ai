@@ -56,7 +56,7 @@ export async function POST(req: NextRequest) {
   const { data: incident, error: incidentError } = await supabase
     .from('incidents')
     .select(
-      'id, victim_id, victim_name, emergency_contact_email, trigger_type, lat, lng, geohash, hr_bpm, spo2_pct, hrv_rmssd_ms, payload_sha256, sms_frame_52b_b64'
+      'id, victim_id, victim_name, emergency_contact_email, trigger_type, lat, lng, geohash, hr_bpm, spo2_pct, hrv_rmssd_ms, payload_sha256, sms_frame_64b_b64'
     )
     .eq('id', body.incidentId)
     .eq('victim_id', userData.user.id)
@@ -93,7 +93,7 @@ export async function POST(req: NextRequest) {
   const incidentId = escapeHtml(incident.id);
   const geohash = escapeHtml(incident.geohash);
   const payloadHash = escapeHtml(incident.payload_sha256);
-  const smsFrame = escapeHtml(incident.sms_frame_52b_b64);
+  const smsFrame = escapeHtml(incident.sms_frame_64b_b64);
   const mapsUrl = `https://www.google.com/maps?q=${incident.lat.toFixed(6)},${incident.lng.toFixed(6)}`;
   const hrStr = incident.hr_bpm != null ? `${incident.hr_bpm} BPM` : 'Not measured';
   const spo2Str = incident.spo2_pct != null ? `${incident.spo2_pct}%` : 'Not measured';
@@ -114,7 +114,7 @@ export async function POST(req: NextRequest) {
         `Live Location: ${mapsUrl}`,
         `Vitals: HR ${hrStr} | SpO2 ${spo2Str} | HRV RMSSD ${hrvStr}`,
         `E2EE Payload SHA-256: ${incident.payload_sha256}`,
-        `52B Binary Frame (Base64): ${incident.sms_frame_52b_b64}`,
+        `Encrypted Binary Frame (Base64): ${incident.sms_frame_64b_b64}`,
       ].join('\n'),
       html: `
         <div style="background:#05080F;color:#F8FAFC;font-family:Inter,system-ui,sans-serif;padding:24px;border-radius:12px;border:1px solid #EF4444;">
@@ -129,7 +129,7 @@ export async function POST(req: NextRequest) {
           </div>
           <div style="font-family:monospace;font-size:12px;word-break:break-all;">
             <div>E2EE Verification SHA-256: ${payloadHash}</div>
-            <div>52-Byte AES-256-GCM Frame: ${smsFrame}</div>
+            <div>64-Byte AES-256-GCM Frame: ${smsFrame}</div>
           </div>
         </div>
       `,

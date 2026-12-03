@@ -356,9 +356,9 @@ export default function HealthMinistryPortal() {
     () => null
   );
 
-  const applyEvaluatorMetrics = useCallback((message: string) => {
+  const applyEvaluatorMetrics = useCallback(async (message: string) => {
     const baseline = PERIOD_DATASETS[timeframe].metrics;
-    const incidents = readEvaluatorIncidents().map((incident) => ({
+    const incidents = (await readEvaluatorIncidents()).map((incident) => ({
       id: incident.id,
       status: incident.status,
       trigger_type: incident.trigger_type,
@@ -391,7 +391,9 @@ export default function HealthMinistryPortal() {
 
   const loadMetrics = useCallback(async () => {
     if (demoEvaluatorAccess) {
-      applyEvaluatorMetrics('Synthetic evaluator data only. No Supabase data is read or changed.');
+      await applyEvaluatorMetrics(
+        'Synthetic evaluator data only. No Supabase data is read or changed.'
+      );
       return;
     }
 
@@ -466,7 +468,7 @@ export default function HealthMinistryPortal() {
       aedOnlineResult.error,
     ].filter((error): error is NonNullable<typeof error> => error !== null);
     if (errors.length && demoEvaluatorMode) {
-      applyEvaluatorMetrics(
+      await applyEvaluatorMetrics(
         `Live aggregates are restricted (${errors.map((error) => error.message).join('; ')}); showing synthetic preview data.`
       );
       return;
@@ -545,20 +547,27 @@ export default function HealthMinistryPortal() {
 
   useEffect(() => {
     if (!authorized) return;
+    const refreshMetrics = () => {
+      void loadMetrics().catch((error: unknown) => {
+        setDataError(
+          `Metrics update failed: ${error instanceof Error ? error.message : 'Unknown error.'}`
+        );
+      });
+    };
     const initialLoad = setTimeout(() => {
-      void loadMetrics();
+      refreshMetrics();
     }, 0);
     const refreshInterval = window.setInterval(() => {
-      void loadMetrics();
+      refreshMetrics();
     }, 60_000);
     const supabase = demoEvaluatorAccess ? null : getSupabaseBrowserClient();
     const channel = supabase
       ?.channel('ministry-aggregate-refresh')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'incidents' }, loadMetrics)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, loadMetrics)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'incidents' }, refreshMetrics)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, refreshMetrics)
       .subscribe();
-    const unsubscribeDemos = subscribeDemoIncidents(() => void loadMetrics());
-    const unsubscribeEvaluator = subscribeEvaluatorIncidents(() => void loadMetrics());
+    const unsubscribeDemos = subscribeDemoIncidents(refreshMetrics);
+    const unsubscribeEvaluator = subscribeEvaluatorIncidents(refreshMetrics);
 
     return () => {
       clearTimeout(initialLoad);

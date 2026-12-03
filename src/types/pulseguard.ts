@@ -107,7 +107,7 @@ export interface Incident {
   omega_deg_s: number | null;
   dtc_code: string | null;
   encrypted_payload_b64: string;
-  sms_frame_52b_b64: string;
+  sms_frame_64b_b64: string;
   payload_sha256: string;
   ephemeral_ecdh_pub_jwk: JsonWebKey | null;
   ephemeral_key_revoked: boolean;

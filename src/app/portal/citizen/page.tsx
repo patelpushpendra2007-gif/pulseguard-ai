@@ -39,7 +39,7 @@ import { useDrivingRoute } from '@/hooks/useDrivingRoute';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import {
   sealEmergencyPacket,
-  verifyAndUnpack52ByteFrame,
+  verifyAndUnpack64ByteFrame,
   type EphemeralEcdhSession,
 } from '@/lib/crypto/e2ee';
 import {
@@ -90,6 +90,15 @@ function toIncidentTimeline(incident: IncidentTimelineInput): IncidentTimelineDa
     responderAssigned: Boolean(incident.accepted_at || incident.responder_id),
     keyRevoked: Boolean(incident.ephemeral_key_revoked || incident.ephemeral_key_revoked_at),
   };
+}
+
+function getCurrent64ByteFrame(frame: unknown): string | null {
+  if (typeof frame !== 'string' || frame.length !== 88) return null;
+  try {
+    return atob(frame).length === 64 ? frame : null;
+  } catch {
+    return null;
+  }
 }
 
 export default function CitizenPortalPage() {
@@ -156,7 +165,7 @@ export default function CitizenPortalPage() {
   const [recentlyClosedIncident, setRecentlyClosedIncident] =
     useState<IncidentTimelineData | null>(null);
   const [pulseBoxes, setPulseBoxes] = useState<HardwareNode[]>([]);
-  const [latest52BFrame, setLatest52BFrame] = useState<string | null>(null);
+  const [latest64BFrame, setLatest64BFrame] = useState<string | null>(null);
   const [latestPayloadHash, setLatestPayloadHash] = useState<string | null>(null);
   const [verifiedUnpackPreview, setVerifiedUnpackPreview] = useState<string | null>(null);
 
@@ -265,13 +274,13 @@ export default function CitizenPortalPage() {
       setActiveIncident(localDemo ?? null);
       if (localDemo) {
         setPowerState('CODE_BLUE_ACTIVE');
-        setLatest52BFrame(localDemo.sms_frame_52b_b64);
+        setLatest64BFrame(getCurrent64ByteFrame(localDemo.sms_frame_64b_b64));
         setLatestPayloadHash(localDemo.payload_sha256);
       } else {
         setPowerState((current) =>
           current === 'CODE_BLUE_ACTIVE' ? 'ARMED_VIGILANT' : current
         );
-        setLatest52BFrame(null);
+        setLatest64BFrame(null);
         setLatestPayloadHash(null);
       }
       return;
@@ -315,11 +324,11 @@ export default function CitizenPortalPage() {
     );
     if (currentInc) {
       setPowerState('CODE_BLUE_ACTIVE');
-      setLatest52BFrame(currentInc.sms_frame_52b_b64);
+      setLatest64BFrame(getCurrent64ByteFrame(currentInc.sms_frame_64b_b64));
       setLatestPayloadHash(currentInc.payload_sha256);
     } else {
       if (powerState === 'CODE_BLUE_ACTIVE') setPowerState('ARMED_VIGILANT');
-      setLatest52BFrame(null);
+      setLatest64BFrame(null);
       setLatestPayloadHash(null);
       setVerifiedUnpackPreview(null);
     }
@@ -356,7 +365,7 @@ export default function CitizenPortalPage() {
             setActiveIncident(null);
             setRecentlyClosedIncident(toIncidentTimeline(next));
             ephemeralSessionRef.current = null;
-            setLatest52BFrame(null);
+            setLatest64BFrame(null);
             setLatestPayloadHash(null);
             setVerifiedUnpackPreview(null);
             setPowerState('ARMED_VIGILANT');
@@ -436,6 +445,7 @@ export default function CitizenPortalPage() {
             hrBpm: dispatchTelemetry.hrBpm ?? 0,
             spo2Pct: dispatchTelemetry.spo2Pct ?? 0,
             hrvRmssdMs: dispatchTelemetry.hrvRmssdMs ?? 0,
+            deviceUid: crypto.randomUUID(),
             triggerType,
             offlineQueued: !navigator.onLine,
           },
@@ -450,16 +460,16 @@ export default function CitizenPortalPage() {
         );
 
         ephemeralSessionRef.current = ecdhSession;
-        setLatest52BFrame(packet.smsFrame52BBase64);
+        setLatest64BFrame(packet.smsFrame64BBase64);
         setLatestPayloadHash(packet.payloadSha256Hex);
 
         // Verify local AES-256-GCM decryption round-trip immediately
-        const verified = await verifyAndUnpack52ByteFrame(
-          packet.smsFrame52BBase64,
+        const verified = await verifyAndUnpack64ByteFrame(
+          packet.smsFrame64BBase64,
           ecdhSession.aesKey
         );
         setVerifiedUnpackPreview(
-          `Verified 52B GCM Tag -> (${verified.lat}, ${verified.lng}) · HR ${
+          `Verified 64B GCM Tag -> (${verified.lat}, ${verified.lng}) · HR ${
             verified.hrBpm > 0 ? `${verified.hrBpm} BPM` : 'not measured'
           } · RMSSD ${
             verified.hrvRmssdMs > 0 ? `${verified.hrvRmssdMs} ms` : 'not measured'
@@ -500,7 +510,7 @@ export default function CitizenPortalPage() {
               : null,
           dtc_code: dispatchTelemetry.dtcCode,
           encrypted_payload_b64: packet.encryptedPayloadBase64,
-          sms_frame_52b_b64: packet.smsFrame52BBase64,
+          sms_frame_64b_b64: packet.smsFrame64BBase64,
           payload_sha256: packet.payloadSha256Hex,
           ephemeral_ecdh_pub_jwk: packet.ephemeralPublicKeyJwk,
           ephemeral_key_revoked: false,
@@ -521,11 +531,11 @@ export default function CitizenPortalPage() {
             accessToken: session?.access_token || '',
             incidentRow,
             notifyPayload,
-            smsFrame52BBase64: packet.smsFrame52BBase64,
+            smsFrame64BBase64: packet.smsFrame64BBase64,
           });
           setPowerState('CODE_BLUE_ACTIVE');
           setDispatchNotice(
-            'OFFLINE FAILOVER: 52-byte encrypted SOS frame queued in IndexedDB for Background Sync. Tap the native SMS Failover button below immediately.'
+            'OFFLINE FAILOVER: 64-byte encrypted SOS frame queued in IndexedDB for Background Sync. Tap the native SMS Failover button below immediately.'
           );
           setDispatching(false);
           return;
@@ -547,7 +557,7 @@ export default function CitizenPortalPage() {
             accessToken: session?.access_token || '',
             incidentRow,
             notifyPayload,
-            smsFrame52BBase64: packet.smsFrame52BBase64,
+            smsFrame64BBase64: packet.smsFrame64BBase64,
           });
           setDispatchNotice(`Network/DB fallback queued offline: ${insErr.message}`);
           setDispatching(false);
@@ -688,7 +698,7 @@ export default function CitizenPortalPage() {
       })
     );
     setActiveIncident(null);
-    setLatest52BFrame(null);
+    setLatest64BFrame(null);
     setLatestPayloadHash(null);
     setVerifiedUnpackPreview(null);
     setPowerState('ARMED_VIGILANT');
@@ -1515,10 +1525,10 @@ export default function CitizenPortalPage() {
           onAutonomousTrigger={launchHapticCountdown}
         />
 
-        {/* Tier 3 Offline 52-Byte SMS Failover & BLE Mesh Console */}
+        {/* Tier 3 Offline 64-Byte SMS Failover & BLE Mesh Console */}
         <BleRelayConsole
           emergencyPhone={profile?.emergency_contact_phone ?? null}
-          latest52BFrame={latest52BFrame}
+          latest64BFrame={latest64BFrame}
           latestPayloadSha256={latestPayloadHash}
         />
 
@@ -1610,7 +1620,7 @@ export default function CitizenPortalPage() {
               </div>
 
               <div>
-                <label className="block text-xs text-slate-300">Emergency Phone (52B SMS URI)</label>
+                <label className="block text-xs text-slate-300">Emergency Phone (64B SMS URI)</label>
                 <input
                   type="tel"
                   value={emPhone}

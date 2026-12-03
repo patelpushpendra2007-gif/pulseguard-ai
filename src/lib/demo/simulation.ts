@@ -1,4 +1,5 @@
 import { encodeGeoHash } from '@/lib/geohash';
+import { sealEmergencyPacket } from '@/lib/crypto/e2ee';
 import type { Incident, Profile, TriageGuidance } from '@/types/pulseguard';
 
 export const DEMO_SESSION_MARKER = 'pulseguard-phase3-demo';
@@ -122,14 +123,29 @@ export async function createSimulatedRoadTrauma(
   const lat = userLocation.lat + 0.008;
   const lng = userLocation.lng + 0.006;
   const id = crypto.randomUUID();
-  const payload = `DEMO_ONLY|${id}|${createdAt}|AUTOMOTIVE_CRASH_OBD`;
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
-  const payloadSha256 = Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
-  const frame = new Uint8Array(52);
-  frame.set(new TextEncoder().encode(`DEMO:${id.slice(0, 20)}`));
-  const frameBase64 = btoa(String.fromCharCode(...frame));
+  const deviceUid = `demo-${crypto.randomUUID()}`;
+  const { packet } = await sealEmergencyPacket(
+    {
+      lat,
+      lng,
+      timestampSec: Math.floor(Date.parse(createdAt) / 1000),
+      medicalProfileSummary: `${profile.id}|${profile.blood_group || 'UNREPORTED'}|${profile.allergies || 'UNREPORTED'}`,
+      hrBpm: 118,
+      spo2Pct: 96,
+      hrvRmssdMs: 28,
+      deviceUid,
+      triggerType: 'AUTOMOTIVE_CRASH_OBD',
+      offlineQueued: false,
+    },
+    {
+      demoOnly: true,
+      incidentId: id,
+      createdAt,
+      triggerType: 'AUTOMOTIVE_CRASH_OBD',
+      crashGPeak: 3.1,
+      canDeltaVKmh: 34,
+    }
+  );
   const demoExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
   return {
@@ -157,10 +173,10 @@ export async function createSimulatedRoadTrauma(
     rollover_deg: null,
     omega_deg_s: null,
     dtc_code: null,
-    encrypted_payload_b64: btoa(`DEMO_ONLY:${payload}`),
-    sms_frame_52b_b64: frameBase64,
-    payload_sha256: payloadSha256,
-    ephemeral_ecdh_pub_jwk: null,
+    encrypted_payload_b64: packet.encryptedPayloadBase64,
+    sms_frame_64b_b64: packet.smsFrame64BBase64,
+    payload_sha256: packet.payloadSha256Hex,
+    ephemeral_ecdh_pub_jwk: packet.ephemeralPublicKeyJwk,
     ephemeral_key_revoked: false,
     ephemeral_key_revoked_at: null,
     offline_queued: false,

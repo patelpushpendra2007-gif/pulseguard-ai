@@ -1,4 +1,5 @@
 import { encodeGeoHash } from '@/lib/geohash';
+import { sealEmergencyPacket } from '@/lib/crypto/e2ee';
 import type {
   DpdpConsentLog,
   HardwareNode,
@@ -53,15 +54,17 @@ function getEvaluatorPreviewStartedAt(): number {
   }
 }
 
-function makeIncident(
+async function makeIncident(
   id: string,
   createdMinutesAgo: number,
   status: Incident['status'],
   triggerType: Incident['trigger_type'],
   lat: number,
   lng: number,
-  assigned: boolean
-): Incident {
+  assigned: boolean,
+  hardwareNodeId: string | null,
+  deviceUid: string
+): Promise<Incident> {
   const createdAt = new Date(
     getEvaluatorPreviewStartedAt() - createdMinutesAgo * 60_000
   ).toISOString();
@@ -77,10 +80,30 @@ function makeIncident(
       ? new Date(Date.parse(createdAt) + 12 * 60_000).toISOString()
       : null;
   const closedAt = status === 'CLOSED' ? stabilizedAt : null;
+  const { packet } = await sealEmergencyPacket(
+    {
+      lat,
+      lng,
+      timestampSec: Math.floor(Date.parse(createdAt) / 1000),
+      medicalProfileSummary: 'SYNTHETIC-EVALUATOR|UNREPORTED|UNREPORTED',
+      hrBpm: 112,
+      spo2Pct: 97,
+      hrvRmssdMs: 31,
+      deviceUid,
+      triggerType,
+      offlineQueued: false,
+    },
+    {
+      demoOnly: true,
+      incidentId: id,
+      createdAt,
+      triggerType,
+    }
+  );
   return {
     id,
     victim_id: null,
-    hardware_node_id: null,
+    hardware_node_id: hardwareNodeId,
     victim_name: 'DEMO · Synthetic Emergency',
     victim_blood_group: null,
     victim_allergies: null,
@@ -100,10 +123,10 @@ function makeIncident(
     rollover_deg: null,
     omega_deg_s: null,
     dtc_code: null,
-    encrypted_payload_b64: 'REVNT19QUkVWSUVXX09OTFk=',
-    sms_frame_52b_b64: 'REVNT19GUkFNRV9QUkVWSUVXX09OTFlfTk9UX0FOX0FMQVJNX0ZSQUNI',
-    payload_sha256: 'd'.repeat(64),
-    ephemeral_ecdh_pub_jwk: null,
+    encrypted_payload_b64: packet.encryptedPayloadBase64,
+    sms_frame_64b_b64: packet.smsFrame64BBase64,
+    payload_sha256: packet.payloadSha256Hex,
+    ephemeral_ecdh_pub_jwk: packet.ephemeralPublicKeyJwk,
     ephemeral_key_revoked: status === 'CLOSED',
     ephemeral_key_revoked_at: closedAt,
     offline_queued: false,
@@ -125,8 +148,11 @@ function makeIncident(
   };
 }
 
-export function getEvaluatorIncidents(): Incident[] {
-  return [
+let evaluatorIncidentsPromise: Promise<Incident[]> | null = null;
+
+export function getEvaluatorIncidents(): Promise<Incident[]> {
+  if (!evaluatorIncidentsPromise) {
+    evaluatorIncidentsPromise = Promise.all([
     makeIncident(
       'd3d30000-0000-4000-8000-000000000001',
       18,
@@ -134,7 +160,9 @@ export function getEvaluatorIncidents(): Incident[] {
       'AUTOMOTIVE_CRASH_OBD',
       32.6228,
       75.0123,
-      true
+      true,
+      'd3d30000-0000-4000-8000-000000000021',
+      'DEMO-OBD-001'
     ),
     makeIncident(
       'd3d30000-0000-4000-8000-000000000002',
@@ -143,13 +171,17 @@ export function getEvaluatorIncidents(): Incident[] {
       'MANUAL_SOS',
       32.6150,
       75.0210,
-      true
+      true,
+      null,
+      'DEMO-MOBILE-002'
     ),
-  ];
+    ]);
+  }
+  return evaluatorIncidentsPromise;
 }
 
-export function readEvaluatorIncidents(): Incident[] {
-  const incidents = getEvaluatorIncidents();
+export async function readEvaluatorIncidents(): Promise<Incident[]> {
+  const incidents = await getEvaluatorIncidents();
   if (typeof window === 'undefined') return incidents;
 
   try {
@@ -188,12 +220,12 @@ export function readEvaluatorIncidents(): Incident[] {
   }
 }
 
-export function updateEvaluatorIncident(
+export async function updateEvaluatorIncident(
   id: string,
   updates: EvaluatorIncidentUpdate
-): void {
+): Promise<void> {
   if (typeof window === 'undefined') return;
-  const currentIncidents = readEvaluatorIncidents();
+  const currentIncidents = await readEvaluatorIncidents();
   const incident = currentIncidents.find((item) => item.id === id);
   if (!incident) return;
 

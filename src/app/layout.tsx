@@ -19,7 +19,7 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: 'PulseGuard AI · Real-Time Edge Sentinel & Emergency Mesh',
   description:
-    'Zero-cloud Edge AI audio/biometric emergency sentinel, Web Crypto E2EE 52-byte binary SMS failover, and live NMC/ABDM responder dispatch mesh.',
+    'Zero-cloud Edge AI audio/biometric emergency sentinel, Web Crypto E2EE 64-byte binary SMS failover, and live NMC/ABDM responder dispatch mesh.',
   applicationName: 'PulseGuard AI',
   manifest: '/manifest.json',
   icons: {

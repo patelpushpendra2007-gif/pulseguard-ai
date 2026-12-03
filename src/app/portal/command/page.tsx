@@ -55,6 +55,18 @@ const NEXT_STATUS_OPTIONS: Record<IncidentStatus, IncidentStatus[]> = {
   CLOSED: [],
 };
 
+function getAesGcmAuthTagHex(frameBase64: string): string | null {
+  try {
+    const binary = atob(frameBase64);
+    if (binary.length !== 64) return null;
+    return Array.from(binary.slice(-16), (character) =>
+      character.charCodeAt(0).toString(16).padStart(2, '0')
+    ).join('');
+  } catch {
+    return null;
+  }
+}
+
 export default function CommandDeskPortalPage() {
   const {
     loading,
@@ -67,13 +79,47 @@ export default function CommandDeskPortalPage() {
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [responders, setResponders] = useState<Profile[]>([]);
   const [hardwareNodes, setHardwareNodes] = useState<HardwareNode[]>([]);
+  const [deviceHashes, setDeviceHashes] = useState<Record<string, string>>({});
   const [statusFilter, setStatusFilter] = useState<'ALL' | IncidentStatus>('ALL');
   const [commandError, setCommandError] = useState<string | null>(null);
   const [corridorIncidentId, setCorridorIncidentId] = useState('');
   const [demoFallbackActive, setDemoFallbackActive] = useState(false);
 
-  const applyEvaluatorData = useCallback((message: string) => {
-    setIncidents(readEvaluatorIncidents());
+  useEffect(() => {
+    let cancelled = false;
+    const hashDeviceUids = async () => {
+      const entries = await Promise.all(
+        hardwareNodes.map(async (node) => {
+          const digest = await crypto.subtle.digest(
+            'SHA-256',
+            new TextEncoder().encode(node.device_uid)
+          );
+          const hash = Array.from(new Uint8Array(digest), (byte) =>
+            byte.toString(16).padStart(2, '0')
+          ).join('');
+          return [node.id, hash] as const;
+        })
+      );
+      if (!cancelled) setDeviceHashes(Object.fromEntries(entries));
+    };
+
+    void hashDeviceUids().catch((error: unknown) => {
+      if (!cancelled) {
+        setCommandError(
+          `Device SHA-256 calculation failed: ${
+            error instanceof Error ? error.message : 'Unknown cryptographic error.'
+          }`
+        );
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hardwareNodes]);
+
+  const applyEvaluatorData = useCallback(async (message: string) => {
+    setIncidents(await readEvaluatorIncidents());
     setResponders([getEvaluatorResponder()]);
     setHardwareNodes(getEvaluatorHardwareNodes());
     setCommandError(message);
@@ -83,7 +129,9 @@ export default function CommandDeskPortalPage() {
   const loadCommandFeed = useCallback(async () => {
     const supabase = getSupabaseBrowserClient();
     if (demoEvaluatorAccess) {
-      applyEvaluatorData('Synthetic preview data only. No Supabase rows are read or changed.');
+      await applyEvaluatorData(
+        'Synthetic preview data only. No Supabase rows are read or changed.'
+      );
       return;
     }
     if (!profile) return;
@@ -112,7 +160,7 @@ export default function CommandDeskPortalPage() {
     const queryError = incErr || responderError || nodeError;
     if (queryError) {
       if (demoEvaluatorMode) {
-        applyEvaluatorData(
+        await applyEvaluatorData(
           `Live data is restricted (${queryError.message}); showing synthetic preview data.`
         );
         return;
@@ -128,11 +176,26 @@ export default function CommandDeskPortalPage() {
     setHardwareNodes((nodeRows as HardwareNode[]) || []);
   }, [applyEvaluatorData, demoEvaluatorAccess, demoEvaluatorMode, profile]);
 
-  useEffect(() => subscribeDemoIncidents(() => void loadCommandFeed()), [loadCommandFeed]);
+  useEffect(() => {
+    const refreshCommandFeed = () => {
+      void loadCommandFeed().catch((error: unknown) => {
+        setCommandError(
+          `Command feed update failed: ${
+            error instanceof Error ? error.message : 'Unknown error.'
+          }`
+        );
+      });
+    };
+    return subscribeDemoIncidents(refreshCommandFeed);
+  }, [loadCommandFeed]);
 
   useEffect(() => {
     const t = setTimeout(() => {
-      void loadCommandFeed();
+      void loadCommandFeed().catch((error: unknown) => {
+        setCommandError(
+          `Command feed load failed: ${error instanceof Error ? error.message : 'Unknown error.'}`
+        );
+      });
     }, 0);
     return () => clearTimeout(t);
   }, [loadCommandFeed]);
@@ -143,8 +206,24 @@ export default function CommandDeskPortalPage() {
 
     const channel = supabase
       .channel('command-desk-realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'incidents' }, loadCommandFeed)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, loadCommandFeed)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'incidents' }, () => {
+        void loadCommandFeed().catch((error: unknown) => {
+          setCommandError(
+            `Command incident refresh failed: ${
+              error instanceof Error ? error.message : 'Unknown error.'
+            }`
+          );
+        });
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
+        void loadCommandFeed().catch((error: unknown) => {
+          setCommandError(
+            `Command profile refresh failed: ${
+              error instanceof Error ? error.message : 'Unknown error.'
+            }`
+          );
+        });
+      })
       .subscribe();
 
     return () => {
@@ -155,18 +234,28 @@ export default function CommandDeskPortalPage() {
   const handleLifecycleTransition = async (incident: Incident, targetStatus: IncidentStatus) => {
     if (demoEvaluatorAccess || demoFallbackActive) {
       const timestamp = new Date().toISOString();
-      updateEvaluatorIncident(incident.id, {
-        status: targetStatus,
-        accepted_at:
-          targetStatus === 'DISPATCHED' ? incident.accepted_at || timestamp : incident.accepted_at,
-        en_route_at: targetStatus === 'EN_ROUTE' ? timestamp : incident.en_route_at,
-        stabilized_at: targetStatus === 'STABILIZED' ? timestamp : incident.stabilized_at,
-        closed_at: targetStatus === 'CLOSED' ? timestamp : incident.closed_at,
-        ephemeral_key_revoked: targetStatus === 'CLOSED' || incident.ephemeral_key_revoked,
-        ephemeral_key_revoked_at:
-          targetStatus === 'CLOSED' ? timestamp : incident.ephemeral_key_revoked_at,
-      });
-      setIncidents(readEvaluatorIncidents());
+      try {
+        await updateEvaluatorIncident(incident.id, {
+          status: targetStatus,
+          accepted_at:
+            targetStatus === 'DISPATCHED'
+              ? incident.accepted_at || timestamp
+              : incident.accepted_at,
+          en_route_at: targetStatus === 'EN_ROUTE' ? timestamp : incident.en_route_at,
+          stabilized_at: targetStatus === 'STABILIZED' ? timestamp : incident.stabilized_at,
+          closed_at: targetStatus === 'CLOSED' ? timestamp : incident.closed_at,
+          ephemeral_key_revoked: targetStatus === 'CLOSED' || incident.ephemeral_key_revoked,
+          ephemeral_key_revoked_at:
+            targetStatus === 'CLOSED' ? timestamp : incident.ephemeral_key_revoked_at,
+        });
+        setIncidents(await readEvaluatorIncidents());
+      } catch (error) {
+        setCommandError(
+          `Evaluator crypto update failed: ${
+            error instanceof Error ? error.message : 'Unknown error.'
+          }`
+        );
+      }
       return;
     }
 
@@ -329,11 +418,11 @@ export default function CommandDeskPortalPage() {
         lng: node.lng,
         kind: node.node_type === 'PULSEBOX_AED' ? 'aed' : 'obd',
         title: node.label,
-        subtitle: `${node.device_uid} (${node.status})`,
+        subtitle: `${node.device_uid} (${node.status}) · SHA-256 ${deviceHashes[node.id]?.slice(0, 16) ?? 'calculating'}…`,
       });
     }
     return pts;
-  }, [filteredIncidents, responders, hardwareNodes]);
+  }, [filteredIncidents, responders, hardwareNodes, deviceHashes]);
 
   const activeCells = useMemo(
     () =>
@@ -530,6 +619,9 @@ export default function CommandDeskPortalPage() {
                   inc.responder_lat != null && inc.responder_lng != null
                     ? haversineMeters(inc.lat, inc.lng, inc.responder_lat, inc.responder_lng)
                     : null;
+                const frameBase64 =
+                  typeof inc.sms_frame_64b_b64 === 'string' ? inc.sms_frame_64b_b64 : '';
+                const authTagHex = getAesGcmAuthTagHex(frameBase64);
 
                 return (
                   <div
@@ -582,7 +674,7 @@ export default function CommandDeskPortalPage() {
 
                         <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-[11px]">
                           {isDemoIncident(inc) ? (
-                            <span className="text-amber-300">SIMULATED PAYLOAD · no ECDH session</span>
+                            <span className="text-amber-300">SYNTHETIC DATA · AES-GCM SEALED</span>
                           ) : (
                             <span
                               className={`inline-flex items-center gap-1 ${
@@ -600,13 +692,30 @@ export default function CommandDeskPortalPage() {
                             </span>
                           )}
                           <span className="text-cyan-300">
-                            {isDemoIncident(inc) ? 'Demo frame' : '52B Frame'}:{' '}
-                            {inc.sms_frame_52b_b64.slice(0, 20)}... ({inc.sms_frame_52b_b64.length} chars)
+                            {isDemoIncident(inc)
+                              ? 'Demo frame'
+                              : frameBase64.length === 88 && authTagHex
+                                ? '64B Frame'
+                                : 'Encrypted frame'}
+                            :{' '}
+                            {frameBase64
+                              ? `${frameBase64.slice(0, 20)}... (${frameBase64.length} chars)`
+                              : 'unavailable'}
                           </span>
                           <span className="inline-flex items-center gap-1 text-slate-400">
                             <CheckCircle2 className="h-3 w-3 text-emerald-400" />
-                            SHA256: {inc.payload_sha256.slice(0, 16)}
+                            Packet SHA-256: {inc.payload_sha256.slice(0, 16)}
                           </span>
+                          {inc.hardware_node_id && deviceHashes[inc.hardware_node_id] && (
+                            <span className="text-slate-400">
+                              Device SHA-256: {deviceHashes[inc.hardware_node_id].slice(0, 16)}…
+                            </span>
+                          )}
+                          {authTagHex && (
+                            <span className="text-slate-400">
+                              AES-256-GCM Tag: {authTagHex}
+                            </span>
+                          )}
                         </div>
                       </div>
 

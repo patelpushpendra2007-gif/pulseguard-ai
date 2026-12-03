@@ -1,7 +1,7 @@
 {
   "name": "PulseGuard AI — Clinical Emergency Mesh",
   "short_name": "PulseGuard AI",
-  "description": "Zero-cloud Edge AI audio/biometric emergency sentinel, E2EE 52-byte binary SMS failover, and real-time NMC/ABDM responder mesh.",
+  "description": "Zero-cloud Edge AI audio/biometric emergency sentinel, E2EE 64-byte binary SMS failover, and real-time NMC/ABDM responder mesh.",
   "id": "/",
   "start_url": "/",
   "scope": "/",

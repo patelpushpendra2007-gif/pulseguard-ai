@@ -7,6 +7,7 @@
    - Creates `profiles`, `hardware_nodes`, `incidents`, and `dpdp_consent_logs` with strict foreign keys, check constraints, and Row-Level Security (RLS) policies.
    - Enables Supabase Realtime on `public.incidents` and `public.profiles`.
    - Provisions an auth trigger (`on_auth_user_created`) that automatically initializes user profiles on sign-up.
+   - For an existing installation, also run [`supabase/migrations/20261203000000_rename_sms_frame_column.sql`](./supabase/migrations/20261203000000_rename_sms_frame_column.sql) to update the incident frame column while preserving stored records.
 3. In **Authentication → Providers → Email**, ensure Email Signups are enabled (you may disable "Confirm email" during rapid field testing or configure SMTP for production verification).
 4. Create an initial account, then run [`supabase/seed_aeds.sql`](./supabase/seed_aeds.sql) in the SQL Editor to add four online PulseBox AED nodes near the sample coordinates.
 5. Copy your keys from **Project Settings → API**:
