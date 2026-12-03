@@ -9,9 +9,10 @@ export interface MapMarkerPoint {
   id: string;
   lat: number;
   lng: number;
-  kind: 'victim' | 'responder' | 'aed' | 'obd' | 'self';
+  kind: 'victim' | 'sos' | 'responder' | 'aed' | 'obd' | 'self';
   title: string;
   subtitle?: string;
+  popupLink?: { href: string; label: string };
 }
 
 export interface LiveIncidentMapProps {
@@ -22,6 +23,7 @@ export interface LiveIncidentMapProps {
   geohashCells?: string[];
   radiusCircle?: { lat: number; lng: number; radiusMeters: number } | null;
   routeLine?: Array<[number, number]> | null;
+  routeLineDashed?: boolean;
   heightClassName?: string;
 }
 
@@ -34,9 +36,19 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function getSafeExternalUrl(value: string): string | null {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 function createClinicalMarkerIcon(kind: MapMarkerPoint['kind']): L.DivIcon {
   const palette: Record<MapMarkerPoint['kind'], { bg: string; ring: string; label: string }> = {
     victim: { bg: '#EF4444', ring: 'rgba(239,68,68,0.35)', label: 'SOS' },
+    sos: { bg: '#EF4444', ring: 'rgba(239,68,68,0.35)', label: 'SOS' },
     responder: { bg: '#10B981', ring: 'rgba(16,185,129,0.35)', label: 'MD' },
     aed: { bg: '#06B6D4', ring: 'rgba(6,182,212,0.35)', label: 'AED' },
     obd: { bg: '#F59E0B', ring: 'rgba(245,158,11,0.35)', label: 'OBD' },
@@ -48,7 +60,7 @@ function createClinicalMarkerIcon(kind: MapMarkerPoint['kind']): L.DivIcon {
     className: 'pulseguard-map-pin',
     iconSize: [34, 34],
     iconAnchor: [17, 17],
-    html: `<div style="width:34px;height:34px;border-radius:9999px;background:${cfg.ring};display:flex;align-items:center;justify-content:center;">
+    html: `<div class="${kind === 'sos' ? 'leaflet-sos-pulse' : ''}" style="width:34px;height:34px;border-radius:9999px;background:${cfg.ring};display:flex;align-items:center;justify-content:center;">
       <div style="width:24px;height:24px;border-radius:9999px;background:${cfg.bg};border:2px solid #05080F;color:#fff;font-size:8px;font-weight:800;font-family:monospace;display:flex;align-items:center;justify-content:center;box-shadow:0 0 10px ${cfg.bg};">${cfg.label}</div>
     </div>`,
   });
@@ -62,11 +74,13 @@ export default function LiveIncidentMap({
   geohashCells = [],
   radiusCircle = null,
   routeLine = null,
+  routeLineDashed = false,
   heightClassName = 'h-[380px]',
 }: LiveIncidentMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
+  const lastBoundsKeyRef = useRef<string | null>(null);
   const centerRef = useRef(center);
   const hasCenter = center !== null;
 
@@ -99,6 +113,7 @@ export default function LiveIncidentMap({
     const group = L.layerGroup().addTo(map);
     mapRef.current = map;
     layerGroupRef.current = group;
+    lastBoundsKeyRef.current = null;
 
     return () => {
       map.remove();
@@ -158,6 +173,7 @@ export default function LiveIncidentMap({
         color: '#3B82F6',
         weight: 5,
         opacity: 0.9,
+        dashArray: routeLineDashed ? '8 8' : undefined,
       }).addTo(group);
     }
 
@@ -173,25 +189,41 @@ export default function LiveIncidentMap({
           <div style="font-weight:700;font-size:13px;color:#0F172A;">${escapeHtml(m.title)}</div>
           ${m.subtitle ? `<div style="font-size:11px;color:#334155;margin-top:3px;">${escapeHtml(m.subtitle)}</div>` : ''}
           <div style="font-family:monospace;font-size:11px;color:#475569;margin-top:4px;">${m.lat.toFixed(5)}, ${m.lng.toFixed(5)}</div>
+          ${
+            m.popupLink && getSafeExternalUrl(m.popupLink.href)
+              ? `<a href="${escapeHtml(getSafeExternalUrl(m.popupLink.href) || '')}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:6px;color:#0369A1;font-size:11px;font-weight:600;">${escapeHtml(m.popupLink.label)}</a>`
+              : ''
+          }
         </div>`
       );
       marker.addTo(group);
     }
 
-    const boundsSource = boundsMarkers?.length ? boundsMarkers : markers;
+    const boundsSource = boundsMarkers ?? markers;
+    const pointKeys = new Set<string>();
     for (const marker of boundsSource) {
       if (Number.isFinite(marker.lat) && Number.isFinite(marker.lng)) {
-        latLngs.push([marker.lat, marker.lng]);
+        const pointKey = `${marker.lat.toFixed(6)},${marker.lng.toFixed(6)}`;
+        if (!pointKeys.has(pointKey)) {
+          pointKeys.add(pointKey);
+          latLngs.push([marker.lat, marker.lng]);
+        }
       }
     }
 
-    if (latLngs.length >= 2) {
-      const bounds = L.latLngBounds(latLngs);
-      map.fitBounds(bounds, { padding: [38, 38], maxZoom: 16 });
-    } else if (latLngs.length === 1) {
-      map.setView(latLngs[0], zoom);
-    } else {
-      map.setView([centerLat, centerLng], zoom);
+    const boundsKey =
+      latLngs.length > 0
+        ? latLngs.map(([lat, lng]) => `${lat.toFixed(6)},${lng.toFixed(6)}`).sort().join('|')
+        : `center:${centerLat.toFixed(6)},${centerLng.toFixed(6)}`;
+    if (boundsKey !== lastBoundsKeyRef.current) {
+      if (latLngs.length >= 2) {
+        map.fitBounds(L.latLngBounds(latLngs), { padding: [38, 38], maxZoom: 16 });
+      } else if (latLngs.length === 1) {
+        map.setView(latLngs[0], zoom);
+      } else {
+        map.setView([centerLat, centerLng], zoom);
+      }
+      lastBoundsKeyRef.current = boundsKey;
     }
   }, [
     center?.lat,
@@ -202,6 +234,7 @@ export default function LiveIncidentMap({
     geohashCells,
     radiusCircle,
     routeLine,
+    routeLineDashed,
   ]);
 
   return (

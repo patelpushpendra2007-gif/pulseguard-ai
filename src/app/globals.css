@@ -32,6 +32,28 @@ body {
   color: #38bdf8 !important;
 }
 
+.leaflet-sos-pulse {
+  animation: leaflet-sos-pulse 1.4s ease-out infinite;
+}
+
+@keyframes leaflet-sos-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.65);
+  }
+  70% {
+    box-shadow: 0 0 0 14px rgba(239, 68, 68, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .leaflet-sos-pulse {
+    animation: none;
+  }
+}
+
 .tilt-card-shell {
   --glow-x: 50%;
   --glow-y: 50%;

@@ -684,6 +684,31 @@ export default function ResponderPortalPage() {
     [allNearbyUnits, radiusDispatches, selectedResponderId]
   );
 
+  const mapRadiusDispatches = useMemo(() => {
+    const byAlert = new Map<
+      string,
+      (typeof visibleRadiusDispatches)[number]
+    >();
+    for (const item of visibleRadiusDispatches) {
+      const current = byAlert.get(item.alert.id);
+      if (
+        !current ||
+        (item.responder.id === selectedResponderId &&
+          current.responder.id !== selectedResponderId) ||
+        (item.responder.id === current.responder.id &&
+          item.dispatch.distance_km < current.dispatch.distance_km)
+      ) {
+        byAlert.set(item.alert.id, item);
+      }
+    }
+    return Array.from(byAlert.values()).sort(
+      (a, b) =>
+        new Date(b.alert.created_at).getTime() - new Date(a.alert.created_at).getTime()
+    );
+  }, [selectedResponderId, visibleRadiusDispatches]);
+
+  const activeRadiusAlertCount = mapRadiusDispatches.length;
+  const activeEmergencyCount = activeAlerts.length + activeRadiusAlertCount;
   const emergencyTriageIncident = activeAssignedIncident ?? activeAlerts[0]?.incident ?? null;
   const stepperIncident =
     activeAssignedIncident ?? activeAlerts[0]?.incident ?? recentlyClosedIncident;
@@ -705,16 +730,37 @@ export default function ResponderPortalPage() {
     return best;
   }, [activeAssignedIncident, responderCoords, pulseBoxes]);
 
+  const liveGpsPosition =
+    isOnline && responderCoords
+      ? { lat: responderCoords.lat, lng: responderCoords.lng }
+      : null;
+  const selectedUnit = responderUnits.find((unit) => unit.id === selectedResponderId) ?? null;
+  const selectedUnitPosition =
+    selectedUnit &&
+    Number.isFinite(selectedUnit.lat) &&
+    Number.isFinite(selectedUnit.lng) &&
+    selectedUnit.lat >= -90 &&
+    selectedUnit.lat <= 90 &&
+    selectedUnit.lng >= -180 &&
+    selectedUnit.lng <= 180
+      ? { lat: selectedUnit.lat, lng: selectedUnit.lng }
+      : null;
+  const responderMapPosition = liveGpsPosition ?? selectedUnitPosition;
+  const latestRadiusAlert = mapRadiusDispatches[0] ?? null;
   const mapMarkers: MapMarkerPoint[] = useMemo(() => {
     const list: MapMarkerPoint[] = [];
-    if (responderCoords) {
+    if (responderMapPosition) {
       list.push({
-        id: 'responder-self',
-        lat: responderCoords.lat,
-        lng: responderCoords.lng,
-        kind: 'responder',
-        title: `${profile?.full_name || 'Responder'} (You)`,
-        subtitle: profile?.responder_tier || 'Verified Responder',
+        id: 'selected-responder',
+        lat: responderMapPosition.lat,
+        lng: responderMapPosition.lng,
+        kind: liveGpsPosition ? 'self' : 'responder',
+        title: liveGpsPosition
+          ? `${profile?.full_name || selectedUnit?.name || 'Responder'} (You)`
+          : selectedUnit?.name || 'Selected Responder Unit',
+        subtitle: liveGpsPosition
+          ? 'Live browser GPS'
+          : `${selectedUnit?.type || 'Responder'} unit location`,
       });
     }
     for (const item of activeAlerts) {
@@ -725,6 +771,24 @@ export default function ResponderPortalPage() {
         kind: 'victim',
         title: `${item.incident.victim_name} (${item.incident.trigger_type})`,
         subtitle: item.distM !== null ? `${formatDistance(item.distM)} away` : 'Live SOS',
+      });
+    }
+    for (const { dispatch, alert } of mapRadiusDispatches) {
+      const distance =
+        dispatch.distance_km < 1
+          ? `${Math.round(dispatch.distance_km * 1000)} m away`
+          : `${dispatch.distance_km.toFixed(2)} km away`;
+      list.push({
+        id: `radius-alert-${alert.id}`,
+        lat: alert.lat,
+        lng: alert.lng,
+        kind: 'sos',
+        title: `${alert.citizen_name} · ${alert.emergency_type}`,
+        subtitle: `${distance} · ${dispatch.status.replace('_', ' ')}`,
+        popupLink: {
+          href: `https://www.google.com/maps?q=${alert.lat},${alert.lng}`,
+          label: 'Open citizen location in Google Maps',
+        },
       });
     }
     if (activeAssignedIncident) {
@@ -748,15 +812,52 @@ export default function ResponderPortalPage() {
       });
     }
     return list;
-  }, [responderCoords, profile, activeAlerts, activeAssignedIncident, pulseBoxes]);
+  }, [
+    responderMapPosition,
+    liveGpsPosition,
+    selectedUnit,
+    profile,
+    activeAlerts,
+    activeAssignedIncident,
+    mapRadiusDispatches,
+    pulseBoxes,
+  ]);
 
-  const mapCenter = activeAssignedIncident
-    ? { lat: activeAssignedIncident.lat, lng: activeAssignedIncident.lng }
-    : responderCoords
-      ? { lat: responderCoords.lat, lng: responderCoords.lng }
-      : mapMarkers[0]
-        ? { lat: mapMarkers[0].lat, lng: mapMarkers[0].lng }
-        : null;
+  const mapCenter =
+    liveGpsPosition ??
+    selectedUnitPosition ??
+    (latestRadiusAlert
+      ? { lat: latestRadiusAlert.alert.lat, lng: latestRadiusAlert.alert.lng }
+      : null) ??
+    (activeAssignedIncident
+      ? { lat: activeAssignedIncident.lat, lng: activeAssignedIncident.lng }
+      : null) ??
+    (activeAlerts[0]
+      ? { lat: activeAlerts[0].incident.lat, lng: activeAlerts[0].incident.lng }
+      : null) ??
+    (pulseBoxes[0] ? { lat: pulseBoxes[0].lat, lng: pulseBoxes[0].lng } : null);
+
+  const mapBoundsMarkers = useMemo(() => {
+    const focusMarkers = mapMarkers.filter(
+      (marker) => marker.kind === 'sos' || marker.id === 'selected-responder'
+    );
+    if (focusMarkers.length > 0) return focusMarkers;
+    if (activeAssignedIncident) {
+      return mapMarkers.filter((marker) => marker.id === activeAssignedIncident.id);
+    }
+    if (activeAlerts[0]) {
+      return mapMarkers.filter((marker) => marker.id === activeAlerts[0].incident.id);
+    }
+    return [];
+  }, [activeAlerts, activeAssignedIncident, mapMarkers]);
+
+  const dispatchConnector =
+    responderMapPosition && latestRadiusAlert
+      ? [
+          [responderMapPosition.lat, responderMapPosition.lng],
+          [latestRadiusAlert.alert.lat, latestRadiusAlert.alert.lng],
+        ] as Array<[number, number]>
+      : null;
 
   if (!authorized) {
     return (
@@ -1285,15 +1386,18 @@ export default function ResponderPortalPage() {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 font-mono text-xs font-bold text-red-400">
                 <Siren className="h-4 w-4" />
-                LIVE REALTIME CODE BLUE QUEUE ({activeAlerts.length})
+                LIVE REALTIME EMERGENCY QUEUE ({activeEmergencyCount})
               </div>
               <span className="font-mono text-[10px] text-slate-400">Supabase Realtime</span>
             </div>
 
             {activeAlerts.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/50 p-6 text-center text-xs text-slate-400">
-                No unaccepted Code Blue emergencies currently active
-                {radiusOnly2Km && responderCoords ? ' within your 2 km GeoHash radius.' : '.'}
+                {activeRadiusAlertCount > 0
+                  ? `${activeRadiusAlertCount} active radius alert${activeRadiusAlertCount === 1 ? '' : 's'} shown in the dispatch queue above.`
+                  : `No unaccepted Code Blue emergencies currently active${
+                      radiusOnly2Km && responderCoords ? ' within your 2 km GeoHash radius.' : '.'
+                    }`}
               </div>
             ) : (
               activeAlerts.map(({ incident, distM }) => (
@@ -1350,19 +1454,26 @@ export default function ResponderPortalPage() {
                 <Navigation className="h-4 w-4 text-cyan-400" />
                 Live Responder Tactical Map &amp; PulseBox AEDs
               </div>
-              <span className="font-mono text-[11px] text-slate-400">
-                AED Nodes: {pulseBoxes.length}
-              </span>
+              <div className="flex items-center gap-3 font-mono text-[11px]">
+                <span className="text-red-300">Active: {activeEmergencyCount}</span>
+                <span className="text-slate-400">AED Nodes: {pulseBoxes.length}</span>
+              </div>
             </div>
             <LiveMapClient
               center={mapCenter}
               markers={mapMarkers}
+              boundsMarkers={mapBoundsMarkers}
               radiusCircle={
-                responderCoords
-                  ? { lat: responderCoords.lat, lng: responderCoords.lng, radiusMeters: 2000 }
+                responderMapPosition
+                  ? {
+                      lat: responderMapPosition.lat,
+                      lng: responderMapPosition.lng,
+                      radiusMeters: 2000,
+                    }
                   : null
               }
-              routeLine={drivingRoute.route?.coordinates ?? null}
+              routeLine={dispatchConnector ?? drivingRoute.route?.coordinates ?? null}
+              routeLineDashed={Boolean(dispatchConnector)}
               heightClassName="h-[440px]"
             />
           </section>
