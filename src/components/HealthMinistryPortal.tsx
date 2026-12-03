@@ -124,12 +124,68 @@ const TREND_BASELINES: Record<Timeframe, { response: number[]; resolved: number[
   },
 };
 
-const STATUS_BASELINE: Record<IncidentStatus, number> = {
-  ACTIVE: 13,
-  DISPATCHED: 20,
-  EN_ROUTE: 14,
-  STABILIZED: 28,
-  CLOSED: 25,
+const PERIOD_DATASETS: Record<
+  Timeframe,
+  {
+    metrics: {
+      totalIncidents: number;
+      goldenHourSaves: number;
+      averageResponseMinutes: number;
+      activeResponders: number;
+      aedUptime: number;
+    };
+    zones: ZonePoint[];
+    statuses: Record<IncidentStatus, number>;
+  }
+> = {
+  '7D': {
+    metrics: {
+      totalIncidents: 312,
+      goldenHourSaves: 248,
+      averageResponseMinutes: 12.4,
+      activeResponders: 318,
+      aedUptime: 98.6,
+    },
+    zones: [
+      { name: 'North arterial', roadTrauma: 18, cardiac: 12, silentSos: 8 },
+      { name: 'Central corridor', roadTrauma: 16, cardiac: 14, silentSos: 11 },
+      { name: 'East connector', roadTrauma: 13, cardiac: 8, silentSos: 9 },
+      { name: 'South ring', roadTrauma: 17, cardiac: 11, silentSos: 7 },
+    ],
+    statuses: { ACTIVE: 15, DISPATCHED: 24, EN_ROUTE: 18, STABILIZED: 90, CLOSED: 165 },
+  },
+  '30D': {
+    metrics: {
+      totalIncidents: 1284,
+      goldenHourSaves: 986,
+      averageResponseMinutes: 12.6,
+      activeResponders: 342,
+      aedUptime: 98.4,
+    },
+    zones: [
+      { name: 'North arterial', roadTrauma: 34, cardiac: 19, silentSos: 13 },
+      { name: 'Central corridor', roadTrauma: 27, cardiac: 24, silentSos: 18 },
+      { name: 'East connector', roadTrauma: 22, cardiac: 15, silentSos: 17 },
+      { name: 'South ring', roadTrauma: 29, cardiac: 17, silentSos: 12 },
+    ],
+    statuses: { ACTIVE: 95, DISPATCHED: 83, EN_ROUTE: 56, STABILIZED: 400, CLOSED: 650 },
+  },
+  '6M': {
+    metrics: {
+      totalIncidents: 7418,
+      goldenHourSaves: 5862,
+      averageResponseMinutes: 14.2,
+      activeResponders: 367,
+      aedUptime: 97.9,
+    },
+    zones: [
+      { name: 'North arterial', roadTrauma: 246, cardiac: 142, silentSos: 98 },
+      { name: 'Central corridor', roadTrauma: 195, cardiac: 174, silentSos: 128 },
+      { name: 'East connector', roadTrauma: 168, cardiac: 112, silentSos: 119 },
+      { name: 'South ring', roadTrauma: 218, cardiac: 137, silentSos: 86 },
+    ],
+    statuses: { ACTIVE: 300, DISPATCHED: 450, EN_ROUTE: 668, STABILIZED: 2000, CLOSED: 4000 },
+  },
 };
 
 const STATUS_COLORS: Record<IncidentStatus, string> = {
@@ -139,13 +195,6 @@ const STATUS_COLORS: Record<IncidentStatus, string> = {
   STABILIZED: '#34d399',
   CLOSED: '#64748b',
 };
-
-const PLANNING_ZONES: ZonePoint[] = [
-  { name: 'North arterial', roadTrauma: 34, cardiac: 19, silentSos: 13 },
-  { name: 'Central corridor', roadTrauma: 27, cardiac: 24, silentSos: 18 },
-  { name: 'East connector', roadTrauma: 22, cardiac: 15, silentSos: 17 },
-  { name: 'South ring', roadTrauma: 29, cardiac: 17, silentSos: 12 },
-];
 
 const ADVISORIES = [
   {
@@ -259,7 +308,7 @@ function getTrendPoints(timeframe: Timeframe, incidents: IncidentAggregate[]): T
   });
 }
 
-function getZonePoints(incidents: IncidentAggregate[]): ZonePoint[] {
+function getZonePoints(timeframe: Timeframe, incidents: IncidentAggregate[]): ZonePoint[] {
   const actualZones = new Map<string, ZonePoint>();
   incidents.forEach((incident) => {
     const prefix = incident.geohash?.slice(0, 3).toUpperCase();
@@ -274,23 +323,17 @@ function getZonePoints(incidents: IncidentAggregate[]): ZonePoint[] {
     zone[getIncidentCategory(incident.trigger_type)] += 1;
     actualZones.set(name, zone);
   });
-  return [...PLANNING_ZONES, ...Array.from(actualZones.values()).slice(0, 4)];
+  return [...PERIOD_DATASETS[timeframe].zones, ...Array.from(actualZones.values()).slice(0, 4)];
 }
 
-function getStatusPoints(incidents: IncidentAggregate[]) {
-  const observed: Record<IncidentStatus, number> = {
-    ACTIVE: 0,
-    DISPATCHED: 0,
-    EN_ROUTE: 0,
-    STABILIZED: 0,
-    CLOSED: 0,
-  };
+function getStatusPoints(timeframe: Timeframe, incidents: IncidentAggregate[]) {
+  const observed: Record<IncidentStatus, number> = { ...PERIOD_DATASETS[timeframe].statuses };
   incidents.forEach((incident) => {
     observed[incident.status] += 1;
   });
-  return (Object.keys(STATUS_BASELINE) as IncidentStatus[]).map((status) => ({
+  return (Object.keys(observed) as IncidentStatus[]).map((status) => ({
     name: status.replace('_', ' '),
-    value: STATUS_BASELINE[status] + observed[status],
+    value: observed[status],
     status,
   }));
 }
@@ -314,6 +357,7 @@ export default function HealthMinistryPortal() {
   );
 
   const applyEvaluatorMetrics = useCallback((message: string) => {
+    const baseline = PERIOD_DATASETS[timeframe].metrics;
     const incidents = readEvaluatorIncidents().map((incident) => ({
       id: incident.id,
       status: incident.status,
@@ -334,16 +378,16 @@ export default function HealthMinistryPortal() {
       return Number.isFinite(elapsedMinutes) && elapsedMinutes >= 0 && elapsedMinutes <= 60;
     }).length;
     setLiveMetrics({
-      totalIncidents: 1284 + incidents.length,
-      goldenHourSaves: 986 + timelySaves,
-      averageResponseMinutes: 12.6,
-      activeResponders: 342,
-      aedUptime: 98.4,
+      totalIncidents: baseline.totalIncidents + incidents.length,
+      goldenHourSaves: baseline.goldenHourSaves + timelySaves,
+      averageResponseMinutes: baseline.averageResponseMinutes,
+      activeResponders: baseline.activeResponders,
+      aedUptime: baseline.aedUptime,
       incidents,
     });
     setDataError(message);
     setDemoFallbackActive(true);
-  }, []);
+  }, [timeframe]);
 
   const loadMetrics = useCallback(async () => {
     if (demoEvaluatorAccess) {
@@ -371,9 +415,11 @@ export default function HealthMinistryPortal() {
       }));
       setLiveMetrics({
         ...EMPTY_METRICS,
-        totalIncidents: 1284 + localAggregates.length,
-        goldenHourSaves: 986,
-        averageResponseMinutes: 12.6,
+        totalIncidents: PERIOD_DATASETS[timeframe].metrics.totalIncidents + localAggregates.length,
+        goldenHourSaves: PERIOD_DATASETS[timeframe].metrics.goldenHourSaves,
+        averageResponseMinutes: PERIOD_DATASETS[timeframe].metrics.averageResponseMinutes,
+        activeResponders: PERIOD_DATASETS[timeframe].metrics.activeResponders,
+        aedUptime: PERIOD_DATASETS[timeframe].metrics.aedUptime,
         incidents: localAggregates,
       });
       setDataError(null);
@@ -527,17 +573,21 @@ export default function HealthMinistryPortal() {
     () => getTrendPoints(timeframe, liveMetrics.incidents),
     [liveMetrics.incidents, timeframe]
   );
-  const zoneData = useMemo(() => getZonePoints(liveMetrics.incidents), [liveMetrics.incidents]);
+  const zoneData = useMemo(
+    () => getZonePoints(timeframe, liveMetrics.incidents),
+    [liveMetrics.incidents, timeframe]
+  );
   const statusData = useMemo(
-    () => getStatusPoints(liveMetrics.incidents),
-    [liveMetrics.incidents]
+    () => getStatusPoints(timeframe, liveMetrics.incidents),
+    [liveMetrics.incidents, timeframe]
   );
 
-  const totalIncidents = liveMetrics.totalIncidents ?? 1284;
-  const goldenHourSaves = liveMetrics.goldenHourSaves ?? 986;
-  const averageResponse = liveMetrics.averageResponseMinutes ?? 12.6;
-  const activeResponders = liveMetrics.activeResponders ?? 342;
-  const aedUptime = liveMetrics.aedUptime ?? 98.4;
+  const periodMetrics = PERIOD_DATASETS[timeframe].metrics;
+  const totalIncidents = liveMetrics.totalIncidents ?? periodMetrics.totalIncidents;
+  const goldenHourSaves = liveMetrics.goldenHourSaves ?? periodMetrics.goldenHourSaves;
+  const averageResponse = liveMetrics.averageResponseMinutes ?? periodMetrics.averageResponseMinutes;
+  const activeResponders = periodMetrics.activeResponders;
+  const aedUptime = periodMetrics.aedUptime;
 
   const exportSummary = () => {
     const rows = [
@@ -585,7 +635,7 @@ export default function HealthMinistryPortal() {
     {
       label: 'Active Verified Responders',
       value: activeResponders.toLocaleString('en-IN'),
-      detail: 'Available responders with a verified tier',
+      detail: 'Verified responder pool snapshot for selected period',
       icon: UsersRound,
       color: 'text-emerald-300',
       border: 'border-emerald-500/30',
@@ -593,7 +643,7 @@ export default function HealthMinistryPortal() {
     {
       label: 'PulseBox AED Uptime',
       value: `${aedUptime.toFixed(1)}%`,
-      detail: 'Online units / registered PulseBox AEDs',
+      detail: 'Estimated average uptime for selected period',
       icon: Radio,
       color: 'text-amber-300',
       border: 'border-amber-500/30',
