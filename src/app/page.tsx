@@ -122,7 +122,6 @@ export default function LandingPage() {
       icon: Activity,
       accent: 'border-red-500/40 hover:border-red-400/70',
       iconColor: 'text-red-400',
-      spanFull: false,
       points: [
         '2.5s Volatile RAM Audio Ring Buffer (16kHz STFT -> 40-Mel -> 13 MFCC) + custom SafeWord trigger',
         'Web Bluetooth GATT Heart Rate (0x180D/0x2A37), OBD-II BLE, Optical Camera PPG & DeviceMotion IMU',
@@ -136,7 +135,6 @@ export default function LandingPage() {
       icon: Stethoscope,
       accent: 'border-emerald-500/40 hover:border-emerald-400/70',
       iconColor: 'text-emerald-400',
-      spanFull: false,
       points: [
         'Tier A (NMC/NMR Doctor/Nurse) & Tier B (AHA/Red Cross BLS) Online toggle & live GPS streaming',
         'Instant <2s Supabase Realtime Code Blue alerts filtered within 2 km GeoHash radius',
@@ -150,7 +148,6 @@ export default function LandingPage() {
       icon: RadioTower,
       accent: 'border-cyan-500/40 hover:border-cyan-400/70',
       iconColor: 'text-cyan-400',
-      spanFull: false,
       points: [
         'Live OpenStreetMap + Leaflet tactical map with GeoHash clusters & active responder ETAs',
         'Cryptographic payload SHA-256 & 64-byte frame verification + ephemeral key revocation status',
@@ -164,7 +161,6 @@ export default function LandingPage() {
       icon: Cpu,
       accent: 'border-amber-500/40 hover:border-amber-400/70',
       iconColor: 'text-amber-400',
-      spanFull: false,
       points: [
         'Register & monitor physical ESP32-S3 OBD-II Lite/Pro dongles & PulseBox AED cabinets',
         'Live incoming hardware webhook pings via authenticated POST /api/iot/telemetry',
@@ -174,11 +170,10 @@ export default function LandingPage() {
     {
       href: '/portal/ministry',
       badge: 'PORTAL E',
-      title: 'Ministry of Health & Family Welfare — Golden-Hour Analytics',
+      title: 'Health Ministry (MoHFW) — Golden-Hour Analytics',
       icon: Landmark,
       accent: 'border-indigo-500/40 hover:border-indigo-400/70',
       iconColor: 'text-indigo-400',
-      spanFull: true,
       points: [
         'District & highway corridor Golden-Hour response time trends, AED uptime, and hotspot advisories',
         'DPDP Act 2023 PII masking, ABDM / PM-RAHAT alignment, and Good Samaritan Protection Charter readiness',
@@ -344,15 +339,15 @@ export default function LandingPage() {
               Toggle Evaluator Mode in Navbar for instant A–E preview
             </span>
           </div>
-          <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {portals.map((portal) => {
               const Icon = portal.icon;
               return (
-                <div key={portal.href} className={portal.spanFull ? 'md:col-span-2' : ''}>
+                <div key={portal.href} className="min-w-0">
                   <TiltCard3D>
                     <Link
                       href={portal.href}
-                      className={`group block h-full rounded-2xl border bg-[#0B1120] p-6 transition ${portal.accent}`}
+                      className={`group block h-full min-w-0 rounded-2xl border bg-[#0B1120] p-5 transition sm:p-6 ${portal.accent}`}
                     >
                       <div className="flex items-center justify-between">
                         <span className="font-mono text-xs font-bold tracking-wider text-slate-400">
@@ -360,14 +355,14 @@ export default function LandingPage() {
                         </span>
                         <Icon className={`h-5 w-5 ${portal.iconColor}`} />
                       </div>
-                      <h3 className="mt-2 text-lg font-bold text-white group-hover:text-cyan-200">
+                      <h3 className="mt-2 break-words text-lg font-bold text-white group-hover:text-cyan-200">
                         {portal.title}
                       </h3>
                       <ul className="mt-3 space-y-1.5 text-xs text-slate-300">
                         {portal.points.map((pt) => (
                           <li key={pt} className="flex items-start gap-2">
                             <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-slate-500" />
-                            <span>{pt}</span>
+                            <span className="min-w-0 break-words">{pt}</span>
                           </li>
                         ))}
                       </ul>
@@ -385,8 +380,8 @@ export default function LandingPage() {
       </main>
 
       {/* Footer */}
-      <footer className="mt-12 border-t border-slate-800/90 bg-[#04070D]">
-        <div className="mx-auto flex max-w-7xl flex-col gap-6 px-4 py-8 sm:px-6 lg:flex-row lg:items-center lg:justify-between">
+      <footer className="mt-8 border-t border-slate-800/90 bg-[#04070D]">
+        <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-4 sm:px-6 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <div className="flex items-center gap-2 text-sm font-bold text-white">
               <ShieldAlert className="h-4 w-4 text-red-400" />
