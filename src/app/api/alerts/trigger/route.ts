@@ -1,3 +1,4 @@
+@'
 import { NextRequest, NextResponse } from 'next/server';
 import {
   enforceRateLimit,
@@ -76,7 +77,57 @@ export async function POST(request: NextRequest) {
     }
     citizenId = demoMode ? `demo:${crypto.randomUUID()}` : data.user.id;
   } else if (demoMode) {
-    citizenId = `demo:${crypto.randomUUID()}`; } else { return NextResponse.json( { error: 'Sign in or enable Demo Evaluator Mode before sending an alert.' }, { status: 401 } ); }  const supabase = getSupabaseAdminClient() ?? userClient; if (!supabase) { return NextResponse.json( { error: 'Supabase is not configured. Set the public URL and anon key; demo dispatch also requires the service role key.' }, { status: 503 } ); }  const radiusKm = parsed.value.radiusKm === undefined ? 2 : (parsed.value.radiusKm as number); const alertPayload = { citizen_id: citizenId, citizen_name: parsed.value.citizenName.trim().slice(0, 120), emergency_type: parsed.value.emergencyType.trim().slice(0, 80), lat: parsed.value.lat, lng: parsed.value.lng, radius_km: radiusKm, status: 'active', medical_profile: getMedicalProfile(parsed.value.medicalProfile), };  try { const { data: alert, error: alertError } = await supabase .from('alerts') .insert(alertPayload) .select('*') .single(); if (alertError \vert{}\vert{} !alert) { console.error('Unable to create emergency alert:', alertError); return NextResponse.json( { error: alertError?.message \vert{}\vert{} 'Supabase did not return the saved alert.' }, { status: 500 } ); }  const { data: availableResponders, error: respondersError } = await supabase .from('responders') .select('id, name, type, lat, lng, phone, is_available') .eq('is_available', true); if (respondersError) { console.error('Unable to load available responders:', respondersError); return NextResponse.json( { error: `Alert ${alert.id} was created, but responders could not be loaded.` },
+    citizenId = `demo:${crypto.randomUUID()}`;
+  } else {
+    return NextResponse.json(
+      { error: 'Sign in or enable Demo Evaluator Mode before sending an alert.' },
+      { status: 401 }
+    );
+  }
+
+  const supabase = getSupabaseAdminClient() ?? userClient;
+  if (!supabase) {
+    return NextResponse.json(
+      { error: 'Supabase is not configured. Set the public URL and anon key; demo dispatch also requires the service role key.' },
+      { status: 503 }
+    );
+  }
+
+  const radiusKm =
+    parsed.value.radiusKm === undefined ? 2 : (parsed.value.radiusKm as number);
+  const alertPayload = {
+    citizen_id: citizenId,
+    citizen_name: parsed.value.citizenName.trim().slice(0, 120),
+    emergency_type: parsed.value.emergencyType.trim().slice(0, 80),
+    lat: parsed.value.lat,
+    lng: parsed.value.lng,
+    radius_km: radiusKm,
+    status: 'active',
+    medical_profile: getMedicalProfile(parsed.value.medicalProfile),
+  };
+
+  try {
+    const { data: alert, error: alertError } = await supabase
+      .from('alerts')
+      .insert(alertPayload)
+      .select('*')
+      .single();
+    if (alertError || !alert) {
+      console.error('Unable to create emergency alert:', alertError);
+      return NextResponse.json(
+        { error: alertError?.message || 'Supabase did not return the saved alert.' },
+        { status: 500 }
+      );
+    }
+
+    const { data: availableResponders, error: respondersError } = await supabase
+      .from('responders')
+      .select('id, name, type, lat, lng, phone, is_available')
+      .eq('is_available', true);
+    if (respondersError) {
+      console.error('Unable to load available responders:', respondersError);
+      return NextResponse.json(
+        { error: `Alert ${alert.id} was created, but responders could not be loaded.` },
         { status: 500 }
       );
     }
@@ -124,6 +175,7 @@ export async function POST(request: NextRequest) {
         message: alertPayload.citizen_name + ' - ' + matchedResponders.length + ' responders notified',
       }),
     }).catch(() => {});
+
     return NextResponse.json({
       alert,
       matchedResponders,
@@ -139,3 +191,4 @@ export async function POST(request: NextRequest) {
     );
   }
 }
+'@ | Set-Content -Path "src\app\api\alerts\trigger\route.ts" -Encoding UTF8
