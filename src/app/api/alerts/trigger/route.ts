@@ -1,4 +1,3 @@
-@'
 import { NextRequest, NextResponse } from 'next/server';
 import {
   enforceRateLimit,
@@ -191,4 +190,3 @@ export async function POST(request: NextRequest) {
     );
   }
 }
-'@ | Set-Content -Path "src\app\api\alerts\trigger\route.ts" -Encoding UTF8
