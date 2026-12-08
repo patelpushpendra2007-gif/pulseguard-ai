@@ -524,22 +524,34 @@ export default function CitizenPortalPage() {
           });
         }
 
-        coords ??= {
-          ...DEMO_FALLBACK_COORDINATES,
-          accuracyM: 0,
-          geohash: encodeGeoHash(
-            DEMO_FALLBACK_COORDINATES.lat,
-            DEMO_FALLBACK_COORDINATES.lng,
-            7
-          ),
-          updatedAt: 'Demo fallback',
-        };
+        if (!coords) {
+          // Never send a made-up location for a real emergency: responders would be
+          // routed to the wrong place. The fixed fallback is only for demo runs.
+          if (!demoMode && !demoEvaluatorMode) {
+            setDispatchNotice(
+              'Your location is unavailable, so responders cannot be routed to you. Call 112 now, or turn on location access and press SOS again. The SMS failover below still works.'
+            );
+            return;
+          }
+          coords = {
+            ...DEMO_FALLBACK_COORDINATES,
+            accuracyM: 0,
+            geohash: encodeGeoHash(
+              DEMO_FALLBACK_COORDINATES.lat,
+              DEMO_FALLBACK_COORDINATES.lng,
+              7
+            ),
+            updatedAt: 'Demo fallback',
+          };
+        }
 
         let radiusDispatchSummary = '';
         let radiusDispatchError: string | null = null;
         try {
           const response = await fetch('/api/alerts/trigger', {
             method: 'POST',
+            // A stalled network must not leave the SOS button spinning forever.
+            signal: AbortSignal.timeout(15_000),
             headers: {
               'Content-Type': 'application/json',
               ...(session?.access_token
@@ -585,7 +597,11 @@ export default function CitizenPortalPage() {
           } responder(s) within ${result.radiusKm ?? 2} km.`;
         } catch (error) {
           radiusDispatchError =
-            error instanceof Error ? error.message : 'The 2 km responder dispatch failed.';
+            error instanceof DOMException && error.name === 'TimeoutError'
+              ? 'The alert service did not respond in time. Call 112 if help is urgent.'
+              : error instanceof Error
+                ? error.message
+                : 'The 2 km responder dispatch failed.';
         }
 
         if (!session && demoEvaluatorMode) {
@@ -736,6 +752,7 @@ export default function CitizenPortalPage() {
         // Send Resend emergency family alert
         const mailRes = await fetch('/api/dispatch/notify', {
           method: 'POST',
+          signal: AbortSignal.timeout(15_000),
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${session?.access_token ?? ''}`,

@@ -37,7 +37,11 @@ export default function AuthPage() {
   const isEvaluatorRole = role === 'dispatcher' || role === 'admin';
   const responderRoleWarning =
     profile && role === 'responder' && profile.role !== 'responder'
-      ? 'This account does not have a Responder profile. Apply with Responder selected, or enable Demo Evaluator Mode to enter the responder mesh.'
+      ? profile.responder_application_status === 'pending'
+        ? 'Your responder application is pending administrator verification. You can use the Citizen portal now, or enable Demo Evaluator Mode to preview the responder mesh.'
+        : profile.responder_application_status === 'rejected'
+          ? 'Your responder application was not approved. Contact your PulseGuard administrator.'
+          : 'This account does not have a Responder profile. Apply with Responder selected, or enable Demo Evaluator Mode to enter the responder mesh.'
       : null;
 
   useEffect(() => {
@@ -96,7 +100,7 @@ export default function AuthPage() {
         }
         if (role === 'responder' && savedProfile.role !== 'responder') {
           setErrorMsg(
-            'This account is not provisioned as a Responder. Select Responder when registering, or use the one-click Responder Demo.'
+            'This account is not yet a verified Responder. If you applied, an administrator still has to approve your credentials. You can use the Citizen portal or the one-click Responder Demo meanwhile.'
           );
           await refreshProfile();
           return;
@@ -158,6 +162,14 @@ export default function AuthPage() {
                 profileLookupError?.message ||
                   'Your account was created, but Supabase did not provision a profile row.'
             );
+          }
+          if (role === 'responder' && provisionedProfile.role !== 'responder') {
+            // Responder access is granted only after an administrator verifies credentials.
+            setInfoMsg(
+              'Account created. Your responder credentials were submitted for administrator verification — you will get responder access once approved. Meanwhile you can use the Citizen portal.'
+            );
+            await refreshProfile();
+            return;
           }
           if (provisionedProfile.role !== role) {
             throw new Error(

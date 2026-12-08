@@ -730,21 +730,27 @@ export default function ResponderPortalPage() {
     return best;
   }, [activeAssignedIncident, responderCoords, pulseBoxes]);
 
-  const liveGpsPosition =
-    isOnline && responderCoords
-      ? { lat: responderCoords.lat, lng: responderCoords.lng }
-      : null;
+  const liveGpsPosition = useMemo(
+    () =>
+      isOnline && responderCoords
+        ? { lat: responderCoords.lat, lng: responderCoords.lng }
+        : null,
+    [isOnline, responderCoords]
+  );
   const selectedUnit = responderUnits.find((unit) => unit.id === selectedResponderId) ?? null;
-  const selectedUnitPosition =
-    selectedUnit &&
-    Number.isFinite(selectedUnit.lat) &&
-    Number.isFinite(selectedUnit.lng) &&
-    selectedUnit.lat >= -90 &&
-    selectedUnit.lat <= 90 &&
-    selectedUnit.lng >= -180 &&
-    selectedUnit.lng <= 180
-      ? { lat: selectedUnit.lat, lng: selectedUnit.lng }
-      : null;
+  const selectedUnitPosition = useMemo(
+    () =>
+      selectedUnit &&
+      Number.isFinite(selectedUnit.lat) &&
+      Number.isFinite(selectedUnit.lng) &&
+      selectedUnit.lat >= -90 &&
+      selectedUnit.lat <= 90 &&
+      selectedUnit.lng >= -180 &&
+      selectedUnit.lng <= 180
+        ? { lat: selectedUnit.lat, lng: selectedUnit.lng }
+        : null,
+    [selectedUnit]
+  );
   const responderMapPosition = liveGpsPosition ?? selectedUnitPosition;
   const latestRadiusAlert = mapRadiusDispatches[0] ?? null;
   const mapMarkers: MapMarkerPoint[] = useMemo(() => {

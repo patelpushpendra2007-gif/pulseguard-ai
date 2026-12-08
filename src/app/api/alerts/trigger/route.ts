@@ -35,6 +35,45 @@ function getMedicalProfile(value: unknown): Record<string, string | null> {
   return medicalProfile;
 }
 
+function boundingBox(lat: number, lng: number, radiusKm: number) {
+  const latDelta = radiusKm / 111.32;
+  const lngDelta = radiusKm / (111.32 * Math.max(Math.cos((lat * Math.PI) / 180), 0.01));
+  return {
+    minLat: Math.max(-90, lat - latDelta),
+    maxLat: Math.min(90, lat + latDelta),
+    minLng: Math.max(-180, lng - lngDelta),
+    maxLng: Math.min(180, lng + lngDelta),
+  };
+}
+
+// Local hotspot broadcaster (npm run notify). Defaults to localhost in development;
+// set IP_NOTIFY_URL to point elsewhere, or IP_NOTIFY_URL=off to disable.
+function getHotspotNotifyUrl(): string | null {
+  const configured = process.env.IP_NOTIFY_URL?.trim();
+  if (configured) return configured.toLowerCase() === 'off' ? null : configured;
+  return process.env.NODE_ENV === 'production' ? null : 'http://127.0.0.1:4000/trigger';
+}
+
+async function notifyHotspotBroadcaster(title: string, message: string): Promise<void> {
+  const url = getHotspotNotifyUrl();
+  if (!url) return;
+  const token = process.env.IP_NOTIFY_TOKEN?.trim();
+  try {
+    // Never let the optional broadcaster delay the SOS response.
+    await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'x-notify-token': token } : {}),
+      },
+      body: JSON.stringify({ title, message }),
+      signal: AbortSignal.timeout(1_500),
+    });
+  } catch {
+    // Broadcaster not running; the alert is already saved and dispatched.
+  }
+}
+
 export async function POST(request: NextRequest) {
   const rateLimitResponse = enforceRateLimit(request, 'alerts-trigger', 8);
   if (rateLimitResponse) return rateLimitResponse;
@@ -84,7 +123,10 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const supabase = getSupabaseAdminClient() ?? userClient;
+  // Signed-in citizens write through their own session so Row-Level Security applies.
+  // The service-role client is only used for anonymous Demo Evaluator alerts.
+  const isDemoAlert = citizenId.startsWith('demo:');
+  const supabase = isDemoAlert ? (getSupabaseAdminClient() ?? userClient) : userClient;
   if (!supabase) {
     return NextResponse.json(
       { error: 'Supabase is not configured. Set the public URL and anon key; demo dispatch also requires the service role key.' },
@@ -114,15 +156,23 @@ export async function POST(request: NextRequest) {
     if (alertError || !alert) {
       console.error('Unable to create emergency alert:', alertError);
       return NextResponse.json(
-        { error: alertError?.message || 'Supabase did not return the saved alert.' },
+        { error: 'The alert could not be saved. Please retry or call 112.' },
         { status: 500 }
       );
     }
 
+    // Pre-filter with a bounding box so the query stays small as the responder table grows;
+    // the exact great-circle distance is applied below.
+    const box = boundingBox(alert.lat, alert.lng, radiusKm);
     const { data: availableResponders, error: respondersError } = await supabase
       .from('responders')
       .select('id, name, type, lat, lng, phone, is_available')
-      .eq('is_available', true);
+      .eq('is_available', true)
+      .gte('lat', box.minLat)
+      .lte('lat', box.maxLat)
+      .gte('lng', box.minLng)
+      .lte('lng', box.maxLng)
+      .limit(500);
     if (respondersError) {
       console.error('Unable to load available responders:', respondersError);
       return NextResponse.json(
@@ -165,15 +215,10 @@ export async function POST(request: NextRequest) {
       dispatches = createdDispatches || [];
     }
 
-    // Trigger local hotspot IP notification service
-    await fetch('http://127.0.0.1:4000/trigger', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title: 'PULSEGUARD SOS: ' + alertPayload.emergency_type.toUpperCase(),
-        message: alertPayload.citizen_name + ' - ' + matchedResponders.length + ' responders notified',
-      }),
-    }).catch(() => {});
+    await notifyHotspotBroadcaster(
+      `PULSEGUARD SOS: ${alertPayload.emergency_type.toUpperCase()}`,
+      `${alertPayload.citizen_name} - ${matchedResponders.length} responders notified`
+    );
 
     return NextResponse.json({
       alert,

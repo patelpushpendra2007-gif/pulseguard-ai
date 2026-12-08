@@ -22,3 +22,26 @@ npm install
 cp .env.example .env.local
 npm run dev
 ```
+
+Apply the SQL in this order: `supabase/schema.sql`, then every file in `supabase/migrations/` by name.
+
+## Responder Approval
+
+Signing up as a Responder creates a **citizen** account with a *pending* responder application (the credentials entered are saved for review). Responders can see every alert's medical profile, so access is granted only after an administrator checks the credentials and runs, in the Supabase SQL editor or as an admin user:
+
+```sql
+select public.review_responder_application('<user uuid>', true);   -- approve
+select public.review_responder_application('<user uuid>', false);  -- reject
+```
+
+Pending applications: `select id, email, responder_tier, nmc_registration_id, bls_certification_id from public.profiles where responder_application_status = 'pending';`
+
+## Local Hotspot Alerts (optional)
+
+For offline demos on a laptop hotspot, run the broadcaster next to the app:
+
+```bash
+npm run notify
+```
+
+Phones connected to the hotspot open `http://<hotspot-ip>:4000/receiver` and tap **Enable sound, vibration & popup**. Every SOS sent from the Citizen portal then sounds a siren on those phones until acknowledged. Only the laptop itself can open the control panel or send alerts; set `IP_NOTIFY_TOKEN` to allow another machine.
