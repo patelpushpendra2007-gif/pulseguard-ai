@@ -37,8 +37,6 @@ export interface Profile {
   email: string;
   full_name: string;
   role: UserRole;
-  /** Set by the responder-approval migration; absent on databases that predate it. */
-  responder_application_status?: 'none' | 'pending' | 'approved' | 'rejected';
   phone: string | null;
   blood_group: BloodGroup | null;
   allergies: string | null;

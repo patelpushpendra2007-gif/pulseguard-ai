@@ -7,7 +7,6 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "notify": "node scripts/ip-notify.mjs",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
   },
