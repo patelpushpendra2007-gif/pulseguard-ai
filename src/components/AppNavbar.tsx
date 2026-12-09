@@ -21,6 +21,7 @@ import DemoEvaluatorToggle from '@/components/DemoEvaluatorToggle';
 import DemoSimulatorControl from '@/components/DemoSimulatorControl';
 import {
   isDemoEvaluatorEnabled,
+  setDemoEvaluatorEnabled,
   subscribeDemoEvaluatorMode,
 } from '@/lib/demo/evaluatorMode';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
@@ -66,8 +67,11 @@ export default function AppNavbar({ profile, userLocation }: AppNavbarProps) {
   const handleSignOut = async () => {
     const supabase = getSupabaseBrowserClient();
     if (supabase) {
-      await supabase.auth.signOut();
+      const { error } = await supabase.auth.signOut();
+      // auth-js keeps the stored session when the server call fails; drop it locally anyway.
+      if (error) await supabase.auth.signOut({ scope: 'local' });
     }
+    setDemoEvaluatorEnabled(false);
     router.push('/auth');
   };
 

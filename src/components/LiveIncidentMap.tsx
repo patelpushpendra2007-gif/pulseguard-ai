@@ -66,6 +66,20 @@ function createClinicalMarkerIcon(kind: MapMarkerPoint['kind']): L.DivIcon {
   });
 }
 
+function buildPopupHtml(m: MapMarkerPoint): string {
+  const safeHref = m.popupLink ? getSafeExternalUrl(m.popupLink.href) : null;
+  return `<div style="font-family:system-ui,sans-serif;min-width:160px;">
+          <div style="font-weight:700;font-size:13px;color:#0F172A;">${escapeHtml(m.title)}</div>
+          ${m.subtitle ? `<div style="font-size:11px;color:#334155;margin-top:3px;">${escapeHtml(m.subtitle)}</div>` : ''}
+          <div style="font-family:monospace;font-size:11px;color:#475569;margin-top:4px;">${m.lat.toFixed(5)}, ${m.lng.toFixed(5)}</div>
+          ${
+            m.popupLink && safeHref
+              ? `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:6px;color:#0369A1;font-size:11px;font-weight:600;">${escapeHtml(m.popupLink.label)}</a>`
+              : ''
+          }
+        </div>`;
+}
+
 export default function LiveIncidentMap({
   center,
   zoom = 14,
@@ -79,7 +93,11 @@ export default function LiveIncidentMap({
 }: LiveIncidentMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const layerGroupRef = useRef<L.LayerGroup | null>(null);
+  const overlayGroupRef = useRef<L.LayerGroup | null>(null);
+  const markerGroupRef = useRef<L.LayerGroup | null>(null);
+  const markerLayersRef = useRef(
+    new Map<string, { marker: L.Marker; kind: MapMarkerPoint['kind']; popupHtml: string }>()
+  );
   const lastBoundsKeyRef = useRef<string | null>(null);
   const centerRef = useRef(center);
   const hasCenter = center !== null;
@@ -110,25 +128,28 @@ export default function LiveIncidentMap({
       maxZoom: 19,
     }).addTo(map);
 
-    const group = L.layerGroup().addTo(map);
+    const markerLayers = markerLayersRef.current;
     mapRef.current = map;
-    layerGroupRef.current = group;
+    overlayGroupRef.current = L.layerGroup().addTo(map);
+    markerGroupRef.current = L.layerGroup().addTo(map);
+    markerLayers.clear();
     lastBoundsKeyRef.current = null;
 
     return () => {
       map.remove();
       mapRef.current = null;
-      layerGroupRef.current = null;
+      overlayGroupRef.current = null;
+      markerGroupRef.current = null;
+      markerLayers.clear();
     };
   }, [hasCenter, zoom]);
 
+  // Overlays (GeoHash cells, radius ring, route) live in their own layer group, so
+  // redrawing them never touches markers or their open popups. `hasCenter` and `zoom`
+  // are listed because the map (and its groups) is rebuilt when they change.
   useEffect(() => {
-    const map = mapRef.current;
-    const group = layerGroupRef.current;
-    const centerLat = center?.lat;
-    const centerLng = center?.lng;
-    if (!map || !group || centerLat === undefined || centerLng === undefined) return;
-
+    const group = overlayGroupRef.current;
+    if (!group) return;
     group.clearLayers();
 
     // Render GeoHash bounding cells
@@ -176,29 +197,62 @@ export default function LiveIncidentMap({
         dashArray: routeLineDashed ? '8 8' : undefined,
       }).addTo(group);
     }
+  }, [hasCenter, zoom, geohashCells, radiusCircle, routeLine, routeLineDashed]);
 
-    // Render markers
-    const latLngs: Array<[number, number]> = [];
+  // Markers are diffed by id: moved markers are repositioned and only added/removed
+  // ones change, so a popup the user opened survives the periodic data refresh.
+  useEffect(() => {
+    const group = markerGroupRef.current;
+    if (!group) return;
+    const existing = markerLayersRef.current;
+    const seen = new Set<string>();
+
     for (const m of markers) {
       if (!Number.isFinite(m.lat) || !Number.isFinite(m.lng)) continue;
-      const marker = L.marker([m.lat, m.lng], {
-        icon: createClinicalMarkerIcon(m.kind),
-      });
-      marker.bindPopup(
-        `<div style="font-family:system-ui,sans-serif;min-width:160px;">
-          <div style="font-weight:700;font-size:13px;color:#0F172A;">${escapeHtml(m.title)}</div>
-          ${m.subtitle ? `<div style="font-size:11px;color:#334155;margin-top:3px;">${escapeHtml(m.subtitle)}</div>` : ''}
-          <div style="font-family:monospace;font-size:11px;color:#475569;margin-top:4px;">${m.lat.toFixed(5)}, ${m.lng.toFixed(5)}</div>
-          ${
-            m.popupLink && getSafeExternalUrl(m.popupLink.href)
-              ? `<a href="${escapeHtml(getSafeExternalUrl(m.popupLink.href) || '')}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:6px;color:#0369A1;font-size:11px;font-weight:600;">${escapeHtml(m.popupLink.label)}</a>`
-              : ''
-          }
-        </div>`
-      );
-      marker.addTo(group);
+      let key = m.id;
+      for (let n = 1; seen.has(key); n++) key = `${m.id}#${n}`;
+      seen.add(key);
+
+      const popupHtml = buildPopupHtml(m);
+      const current = existing.get(key);
+      if (current) {
+        const position = current.marker.getLatLng();
+        if (position.lat !== m.lat || position.lng !== m.lng) {
+          current.marker.setLatLng([m.lat, m.lng]);
+        }
+        if (current.kind !== m.kind) {
+          current.marker.setIcon(createClinicalMarkerIcon(m.kind));
+          current.kind = m.kind;
+        }
+        if (current.popupHtml !== popupHtml) {
+          current.marker.setPopupContent(popupHtml);
+          current.popupHtml = popupHtml;
+        }
+      } else {
+        const marker = L.marker([m.lat, m.lng], {
+          icon: createClinicalMarkerIcon(m.kind),
+        });
+        marker.bindPopup(popupHtml);
+        marker.addTo(group);
+        existing.set(key, { marker, kind: m.kind, popupHtml });
+      }
     }
 
+    for (const [key, entry] of existing) {
+      if (!seen.has(key)) {
+        entry.marker.remove();
+        existing.delete(key);
+      }
+    }
+  }, [hasCenter, zoom, markers]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const centerLat = center?.lat;
+    const centerLng = center?.lng;
+    if (!map || centerLat === undefined || centerLng === undefined) return;
+
+    const latLngs: Array<[number, number]> = [];
     const boundsSource = boundsMarkers ?? markers;
     const pointKeys = new Set<string>();
     for (const marker of boundsSource) {
@@ -225,17 +279,7 @@ export default function LiveIncidentMap({
       }
       lastBoundsKeyRef.current = boundsKey;
     }
-  }, [
-    center?.lat,
-    center?.lng,
-    zoom,
-    markers,
-    boundsMarkers,
-    geohashCells,
-    radiusCircle,
-    routeLine,
-    routeLineDashed,
-  ]);
+  }, [center?.lat, center?.lng, zoom, markers, boundsMarkers]);
 
   return (
     <div

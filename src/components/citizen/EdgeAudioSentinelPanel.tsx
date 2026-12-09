@@ -43,7 +43,7 @@ interface SpeechRecognitionInstance {
   interimResults: boolean;
   lang: string;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
@@ -74,6 +74,17 @@ export default function EdgeAudioSentinelPanel({
   const scriptNodeRef = useRef<ScriptProcessorNode | null>(null);
   const speechRef = useRef<SpeechRecognitionInstance | null>(null);
   const triggeredCooldownRef = useRef<number>(0);
+  const onSafeWordTriggeredRef = useRef(onSafeWordTriggered);
+  const latestDbfsRef = useRef(-90);
+  // Bumped by every stop so a start that is still awaiting permissions can tell it was cancelled.
+  const engineGenerationRef = useRef(0);
+  const isStartingRef = useRef(false);
+  // Set when the user presses Stop; auto-start honours it until the power state changes.
+  const userStoppedRef = useRef(false);
+  const speechRestartTimerRef = useRef<number | null>(null);
+  const speechBackoffMsRef = useRef(0);
+  // ScriptProcessor fallback: 16 kHz samples left over after the last whole hop.
+  const pendingScriptSamplesRef = useRef<Float32Array>(new Float32Array(0));
 
   const [micActive, setMicActive] = useState(false);
   const [dspMode, setDspMode] = useState<'STOPPED' | 'AUDIOWORKLET' | 'SCRIPT_FALLBACK'>('STOPPED');
@@ -113,17 +124,16 @@ export default function EdgeAudioSentinelPanel({
     powerStateRef.current = powerState;
     savedHashRef.current = savedSafewordHash;
     savedWordCountRef.current = savedSafewordWordCount;
-  }, [powerState, savedSafewordHash, savedSafewordWordCount]);
+    onSafeWordTriggeredRef.current = onSafeWordTriggered;
+  }, [powerState, savedSafewordHash, savedSafewordWordCount, onSafeWordTriggered]);
 
-  const triggerSafewordOnce = useCallback(
-    (reason: string) => {
-      const now = Date.now();
-      if (now - triggeredCooldownRef.current < 8000) return;
-      triggeredCooldownRef.current = now;
-      onSafeWordTriggered(reason);
-    },
-    [onSafeWordTriggered]
-  );
+  // Read through a ref so a new parent callback does not restart the audio engine.
+  const triggerSafewordOnce = useCallback((reason: string) => {
+    const now = Date.now();
+    if (now - triggeredCooldownRef.current < 8000) return;
+    triggeredCooldownRef.current = now;
+    onSafeWordTriggeredRef.current(reason);
+  }, []);
 
   const drawSpectrogram = useCallback((mel: Float32Array, mfcc: Float32Array, vad: boolean) => {
     const canvas = specCanvasRef.current;
@@ -206,6 +216,7 @@ export default function EdgeAudioSentinelPanel({
       }
 
       if (ring.totalHopsProcessed % 5 === 0) {
+        latestDbfsRef.current = Number(vad.dbfs.toFixed(1));
         setTelemetry({
           dbfs: Number(vad.dbfs.toFixed(1)),
           vadActive: vad.vadActive,
@@ -220,6 +231,14 @@ export default function EdgeAudioSentinelPanel({
   );
 
   const stopAudioEngine = useCallback(() => {
+    engineGenerationRef.current++;
+    isStartingRef.current = false;
+    if (speechRestartTimerRef.current !== null) {
+      window.clearTimeout(speechRestartTimerRef.current);
+      speechRestartTimerRef.current = null;
+    }
+    speechBackoffMsRef.current = 0;
+    pendingScriptSamplesRef.current = new Float32Array(0);
     if (speechRef.current) {
       try {
         speechRef.current.onend = null;
@@ -270,7 +289,12 @@ export default function EdgeAudioSentinelPanel({
       rec.interimResults = true;
       rec.lang = 'en-IN';
 
+      // Fatal errors stop the restart loop; 'network' (e.g. offline) restarts with backoff.
+      let fatalError = false;
+      let networkError = false;
+
       rec.onresult = async (event: SpeechRecognitionEventLike) => {
+        speechBackoffMsRef.current = 0;
         let combined = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
           combined += ' ' + (event.results[i]?.[0]?.transcript || '');
@@ -287,26 +311,53 @@ export default function EdgeAudioSentinelPanel({
           );
           if (matched) {
             triggerSafewordOnce(
-              `Hands-Free Voice SafeWord Verified (Web Speech + Volatile VAD ${telemetry.dbfs} dBFS)`
+              `Hands-Free Voice SafeWord Verified (Web Speech + Volatile VAD ${latestDbfsRef.current} dBFS)`
             );
           }
         }
       };
 
-      rec.onerror = () => {
+      rec.onerror = (event) => {
+        const code = event?.error;
+        if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+          fatalError = true;
+        } else if (code === 'network') {
+          networkError = true;
+        }
         setSpeechActive(false);
       };
 
       rec.onend = () => {
-        if (streamRef.current && powerStateRef.current !== 'CODE_BLUE_ACTIVE') {
+        if (
+          fatalError ||
+          speechRef.current !== rec ||
+          !streamRef.current ||
+          powerStateRef.current === 'CODE_BLUE_ACTIVE'
+        ) {
+          setSpeechActive(false);
+          return;
+        }
+        const restart = () => {
+          speechRestartTimerRef.current = null;
+          if (speechRef.current !== rec || !streamRef.current) return;
           try {
             rec.start();
+            setSpeechActive(true);
           } catch {
             setSpeechActive(false);
           }
-        } else {
+        };
+        if (networkError) {
+          networkError = false;
+          const delay = speechBackoffMsRef.current
+            ? Math.min(speechBackoffMsRef.current * 2, 30_000)
+            : 2_000;
+          speechBackoffMsRef.current = delay;
           setSpeechActive(false);
+          speechRestartTimerRef.current = window.setTimeout(restart, delay);
+          return;
         }
+        restart();
       };
 
       rec.start();
@@ -315,15 +366,20 @@ export default function EdgeAudioSentinelPanel({
     } catch {
       setSpeechActive(false);
     }
-  }, [telemetry.dbfs, triggerSafewordOnce]);
+  }, [triggerSafewordOnce]);
 
   const startAudioEngine = useCallback(async () => {
+    // One start at a time, and never a second stream on top of a running one.
+    if (isStartingRef.current || streamRef.current) return;
     setMicError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
       setMicError('Microphone API (navigator.mediaDevices.getUserMedia) unavailable in this browser.');
       return;
     }
 
+    isStartingRef.current = true;
+    const generation = engineGenerationRef.current;
+    const cancelled = () => engineGenerationRef.current !== generation;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -332,6 +388,10 @@ export default function EdgeAudioSentinelPanel({
           autoGainControl: false,
         },
       });
+      if (cancelled()) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
 
       const AudioCtx =
@@ -344,6 +404,8 @@ export default function EdgeAudioSentinelPanel({
       if (ctx.audioWorklet) {
         try {
           await ctx.audioWorklet.addModule('/worklets/ring-buffer-processor.js');
+          // stopAudioEngine already released the stream and context.
+          if (cancelled()) return;
           const workletNode = new AudioWorkletNode(ctx, 'ring-buffer-capture-processor');
           workletNode.port.onmessage = (evt: MessageEvent<Float32Array>) => {
             if (evt.data && evt.data.length > 0) {
@@ -364,12 +426,19 @@ export default function EdgeAudioSentinelPanel({
 
       // Clean fallback if AudioWorklet is blocked or unsupported
       const scriptNode = ctx.createScriptProcessor(2048, 1, 1);
+      pendingScriptSamplesRef.current = new Float32Array(0);
       scriptNode.onaudioprocess = (event) => {
         const input = event.inputBuffer.getChannelData(0);
         const down16k = downsampleTo16k(input, ctx.sampleRate);
-        for (let i = 0; i + HOP_SIZE_SAMPLES <= down16k.length; i += HOP_SIZE_SAMPLES) {
-          processIncoming16kHop(down16k.subarray(i, i + HOP_SIZE_SAMPLES));
+        const pending = pendingScriptSamplesRef.current;
+        const samples = new Float32Array(pending.length + down16k.length);
+        samples.set(pending);
+        samples.set(down16k, pending.length);
+        let i = 0;
+        for (; i + HOP_SIZE_SAMPLES <= samples.length; i += HOP_SIZE_SAMPLES) {
+          processIncoming16kHop(samples.subarray(i, i + HOP_SIZE_SAMPLES));
         }
+        pendingScriptSamplesRef.current = samples.slice(i);
       };
       source.connect(scriptNode);
       scriptNode.connect(ctx.destination);
@@ -378,12 +447,25 @@ export default function EdgeAudioSentinelPanel({
       setMicActive(true);
       startSpeechDetector();
     } catch (err) {
+      if (cancelled()) return;
       setMicError(
         err instanceof Error ? err.message : 'Microphone permission denied or device unavailable.'
       );
       stopAudioEngine();
+    } finally {
+      if (!cancelled()) isStartingRef.current = false;
     }
   }, [processIncoming16kHop, startSpeechDetector, stopAudioEngine]);
+
+  const handleUserStop = useCallback(() => {
+    userStoppedRef.current = true;
+    stopAudioEngine();
+  }, [stopAudioEngine]);
+
+  const handleUserStart = useCallback(() => {
+    userStoppedRef.current = false;
+    void startAudioEngine();
+  }, [startAudioEngine]);
 
   useEffect(() => {
     drawSpectrogram(latestMelRef.current, latestMfccRef.current, false);
@@ -392,9 +474,14 @@ export default function EdgeAudioSentinelPanel({
     };
   }, [drawSpectrogram, stopAudioEngine]);
 
+  // A manual Stop holds only until the power state changes.
+  useEffect(() => {
+    userStoppedRef.current = false;
+  }, [powerState]);
+
   // Automatically engage microphone engine when user switches to ARMED_VIGILANT if not running
   useEffect(() => {
-    if (powerState === 'ARMED_VIGILANT' && !micActive && !micError) {
+    if (powerState === 'ARMED_VIGILANT' && !micActive && !micError && !userStoppedRef.current) {
       const timer = setTimeout(() => {
         void startAudioEngine();
       }, 0);
@@ -417,6 +504,7 @@ export default function EdgeAudioSentinelPanel({
 
   const handleEnrollVoiceTemplate = async () => {
     if (!micActive) {
+      userStoppedRef.current = false;
       await startAudioEngine();
     }
     setEnrollingVoice(true);
@@ -465,7 +553,7 @@ export default function EdgeAudioSentinelPanel({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={micActive ? stopAudioEngine : startAudioEngine}
+            onClick={micActive ? handleUserStop : handleUserStart}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
               micActive
                 ? 'border border-red-500/40 bg-red-500/15 text-red-200 hover:bg-red-500/25'

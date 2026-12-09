@@ -1,15 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { enforceRateLimit, getBearerToken, isJsonObject, readJsonBody } from '@/lib/api-security';
+import { DEMO_RESPONDERS } from '@/lib/demo/demoResponders';
 import { getSupabaseAdminClient, getSupabaseServerClient } from '@/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
-
-const DEMO_RESPONDERS = [
-  { id: 'd3d30000-0000-4000-8000-000000000101', name: 'Demo City Hospital', type: 'hospital', distanceKm: 0.45, bearing: 0 },
-  { id: 'd3d30000-0000-4000-8000-000000000102', name: 'Demo Police PCR Unit', type: 'police', distanceKm: 0.85, bearing: 90 },
-  { id: 'd3d30000-0000-4000-8000-000000000103', name: 'Demo Ambulance 108', type: 'ambulance', distanceKm: 1.3, bearing: 180 },
-  { id: 'd3d30000-0000-4000-8000-000000000104', name: 'Demo On-Call Doctor', type: 'doctor', distanceKm: 1.75, bearing: 270 },
-] as const;
 
 function isCoordinate(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;

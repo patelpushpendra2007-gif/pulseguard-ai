@@ -11,6 +11,18 @@ export const CRASH_G_PEAK_THRESHOLD = 10.0;
 export const CRASH_CAN_DELTA_V_KMH = 25.0;
 export const ROLLOVER_TILT_DEG = 60.0;
 export const ROLLOVER_OMEGA_DEGS = 90.0;
+/** How long the orientation must stay rolled away from its baseline. */
+export const ROLLOVER_SUSTAINED_MS = 2000;
+/** Impact needed to corroborate a rollover (phone IMU or OBD-reported). */
+export const ROLLOVER_IMPACT_G = 3.0;
+/** An impact counts if it happened at most this long before the roll began (or after it). */
+const ROLLOVER_IMPACT_LEAD_MS = 3000;
+/** A roll with no corroborating impact this long is treated as a new resting orientation. */
+const ROLLOVER_REBASELINE_MS = 10000;
+/** Time constant for slowly following the resting orientation while not rolled. */
+const ROLLOVER_BASELINE_TAU_MS = 30000;
+
+const PPG_DETREND_HALF_WINDOW_MS = 250;
 
 export interface BleHeartRateReading {
   hrBpm: number;
@@ -186,18 +198,24 @@ export class OpticalPpgProcessor {
       };
     }
 
-    // Moving-average DC baseline subtraction (~0.5s window)
-    const vals = this.samples.map((s) => s.value);
-    const maHalf = 8;
+    // Moving-average DC baseline subtraction over a ~0.5s window. The window is measured on
+    // the sample timestamps, not a sample count, because camera frame rates vary (15–60 fps).
+    const samples = this.samples;
     const detrended: number[] = [];
-    for (let i = 0; i < vals.length; i++) {
-      let sum = 0;
-      let count = 0;
-      for (let j = Math.max(0, i - maHalf); j <= Math.min(vals.length - 1, i + maHalf); j++) {
-        sum += vals[j];
-        count++;
+    let lo = 0;
+    let hi = -1;
+    let windowSum = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const t = samples[i].tMs;
+      while (hi + 1 < samples.length && samples[hi + 1].tMs <= t + PPG_DETREND_HALF_WINDOW_MS) {
+        hi++;
+        windowSum += samples[hi].value;
       }
-      detrended.push(vals[i] - sum / count);
+      while (samples[lo].tMs < t - PPG_DETREND_HALF_WINDOW_MS) {
+        windowSum -= samples[lo].value;
+        lo++;
+      }
+      detrended.push(samples[i].value - windowSum / (hi - lo + 1));
     }
 
     // Adaptive standard deviation threshold for systolic peaks
@@ -389,11 +407,101 @@ export class BiometricDistressTracker {
   }
 }
 
+/** Unit "up" vector in the device frame for a DeviceOrientation beta/gamma (heading ignored). */
+function orientationUpVector(betaDeg: number, gammaDeg: number): [number, number, number] {
+  const b = (betaDeg * Math.PI) / 180;
+  const g = (gammaDeg * Math.PI) / 180;
+  return [-Math.sin(g) * Math.cos(b), Math.sin(b), Math.cos(g) * Math.cos(b)];
+}
+
+function angleBetweenDeg(a: [number, number, number], b: [number, number, number]): number {
+  const dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const lenA = Math.hypot(a[0], a[1], a[2]);
+  const lenB = Math.hypot(b[0], b[1], b[2]);
+  const cos = dot / Math.max(1e-9, lenA * lenB);
+  return (Math.acos(Math.max(-1, Math.min(1, cos))) * 180) / Math.PI;
+}
+
+/**
+ * Tracks phone orientation relative to its resting baseline so that a rollover is only reported
+ * when the device stays rolled away from where it was (not merely held upright, where beta≈90°)
+ * and an impact spike happened around the time the roll began.
+ */
+export class RolloverTracker {
+  private baseline: [number, number, number] | null = null;
+  private lastOrientationMs: number | null = null;
+  private rolledSinceMs: number | null = null;
+  private lastImpactMs: number | null = null;
+
+  reset(): void {
+    this.baseline = null;
+    this.lastOrientationMs = null;
+    this.rolledSinceMs = null;
+    this.lastImpactMs = null;
+  }
+
+  recordGForce(gForce: number, nowMs = Date.now()): void {
+    if (gForce >= ROLLOVER_IMPACT_G) this.lastImpactMs = nowMs;
+  }
+
+  updateOrientation(
+    betaDeg: number,
+    gammaDeg: number,
+    nowMs = Date.now()
+  ): { tiltChangeDeg: number; sustained: boolean; impactCorroborated: boolean } {
+    const up = orientationUpVector(betaDeg, gammaDeg);
+    if (!this.baseline) {
+      this.baseline = up;
+      this.lastOrientationMs = nowMs;
+      return { tiltChangeDeg: 0, sustained: false, impactCorroborated: false };
+    }
+
+    let tiltChangeDeg = angleBetweenDeg(this.baseline, up);
+    if (tiltChangeDeg > ROLLOVER_TILT_DEG) {
+      this.rolledSinceMs ??= nowMs;
+      const impactNearRoll =
+        this.lastImpactMs !== null &&
+        this.lastImpactMs >= this.rolledSinceMs - ROLLOVER_IMPACT_LEAD_MS;
+      if (!impactNearRoll && nowMs - this.rolledSinceMs >= ROLLOVER_REBASELINE_MS) {
+        // Re-oriented without any impact (pocketed, picked up): adopt it as the new rest pose.
+        this.baseline = up;
+        this.rolledSinceMs = null;
+        tiltChangeDeg = 0;
+      }
+    } else {
+      this.rolledSinceMs = null;
+      const dt = nowMs - (this.lastOrientationMs ?? nowMs);
+      const k = Math.min(1, Math.max(0, dt) / ROLLOVER_BASELINE_TAU_MS);
+      const blended: [number, number, number] = [
+        this.baseline[0] + (up[0] - this.baseline[0]) * k,
+        this.baseline[1] + (up[1] - this.baseline[1]) * k,
+        this.baseline[2] + (up[2] - this.baseline[2]) * k,
+      ];
+      const len = Math.hypot(blended[0], blended[1], blended[2]);
+      if (len > 1e-6) this.baseline = [blended[0] / len, blended[1] / len, blended[2] / len];
+    }
+    this.lastOrientationMs = nowMs;
+
+    const sustained =
+      this.rolledSinceMs !== null && nowMs - this.rolledSinceMs >= ROLLOVER_SUSTAINED_MS;
+    const impactCorroborated =
+      this.rolledSinceMs !== null &&
+      this.lastImpactMs !== null &&
+      this.lastImpactMs >= this.rolledSinceMs - ROLLOVER_IMPACT_LEAD_MS;
+    return { tiltChangeDeg, sustained, impactCorroborated };
+  }
+}
+
 export function evaluateCrashPhysics(params: {
   gPeak: number;
   canDeltaVKmh: number;
+  /** Tilt in degrees; from the phone this is the change from its resting orientation. */
   tiltDeg: number;
   omegaDegSec: number;
+  /** Whether the tilt has been held long enough. Single-sample callers may omit it. */
+  tiltSustained?: boolean;
+  /** An impact (≥ ROLLOVER_IMPACT_G) was seen around the start of the roll. */
+  impactCorroborated?: boolean;
 }): CrashAssessment {
   const gPeakGt10G = params.gPeak > CRASH_G_PEAK_THRESHOLD;
   const canDeltaVGte25 = params.canDeltaVKmh >= CRASH_CAN_DELTA_V_KMH;
@@ -401,7 +509,14 @@ export function evaluateCrashPhysics(params: {
   const rolloverOmegaGt90 = params.omegaDegSec > ROLLOVER_OMEGA_DEGS;
 
   const linearCrash = gPeakGt10G && canDeltaVGte25;
-  const rolloverCrash = rolloverTiltGt60 || rolloverOmegaGt90;
+  // Tilt or rotation alone is normal phone handling; a rollover needs a sustained roll AND an
+  // impact (phone/OBD g-spike, or an OBD-confirmed Δv).
+  const rolloverImpact =
+    Boolean(params.impactCorroborated) ||
+    params.gPeak >= ROLLOVER_IMPACT_G ||
+    canDeltaVGte25;
+  const rolloverCrash =
+    rolloverTiltGt60 && (params.tiltSustained ?? true) && rolloverImpact;
 
   let triggerType: CrashAssessment['triggerType'] = null;
   if (linearCrash) {

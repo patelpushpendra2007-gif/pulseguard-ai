@@ -169,7 +169,8 @@ export default function BleRelayConsole({
     await loadOutbox();
   };
 
-  const pendingCount = outboxItems.filter((i) => !i.synced).length;
+  const pendingCount = outboxItems.filter((i) => !i.synced && !i.failed).length;
+  const failedCount = outboxItems.filter((i) => i.failed).length;
 
   return (
     <section className="rounded-2xl border border-slate-800 bg-[#0B1120] p-5">
@@ -191,7 +192,7 @@ export default function BleRelayConsole({
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-cyan-500/40"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            Sync Outbox ({pendingCount} pending)
+            Sync Outbox ({pendingCount} pending{failedCount ? ` · ${failedCount} failed` : ''})
           </button>
           {outboxItems.length > 0 && (
             <button
@@ -268,8 +269,18 @@ export default function BleRelayConsole({
                 <span className="text-slate-300">
                   {item.createdAt} · PG64:{item.smsFrame64BBase64.slice(0, 18)}...
                 </span>
-                <span className={item.synced ? 'text-emerald-400' : 'text-amber-400'}>
-                  {item.synced ? `SYNCED (${item.syncedAt})` : 'QUEUED FOR RECONNECT'}
+                <span
+                  className={
+                    item.synced ? 'text-emerald-400' : item.failed ? 'text-red-400' : 'text-amber-400'
+                  }
+                >
+                  {item.synced
+                    ? `SYNCED (${item.syncedAt})`
+                    : item.failed
+                      ? `NOT DELIVERED — call 112 or use SMS failover (${item.lastError ?? 'rejected by server'})`
+                      : item.lastError
+                        ? `QUEUED · ${item.lastError}`
+                        : 'QUEUED FOR RECONNECT'}
                 </span>
               </div>
             ))}

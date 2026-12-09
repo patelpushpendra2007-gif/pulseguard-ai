@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, ShieldCheck, X } from 'lucide-react';
+import { isEvaluatorProfileId } from '@/hooks/useSupabaseProfile';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { eraseOfflineOutboxLocal } from '@/lib/offline/outbox';
 import {
@@ -24,6 +25,16 @@ export default function ComplianceModal({ profile, onClose }: ComplianceModalPro
     setWorking(true);
     setMessage(null);
     setError(null);
+
+    // Demo Evaluator access swaps in a synthetic profile that has no Supabase row; leave
+    // the real device data and server records alone.
+    if (isEvaluatorProfileId(profile.id)) {
+      setError(
+        'This is a synthetic Demo Evaluator identity, so consent is not stored in Supabase and nothing was changed. Sign in with your own account to manage consent.'
+      );
+      setWorking(false);
+      return;
+    }
 
     try {
       let localEraseError: string | null = null;
@@ -58,15 +69,19 @@ export default function ComplianceModal({ profile, onClose }: ComplianceModalPro
         return;
       }
 
-      const { error: consentError } = await supabase
+      const { data: updatedRows, error: consentError } = await supabase
         .from('profiles')
         .update({ dpdp_consent_granted: false, dpdp_consent_at: null })
-        .eq('id', profile.id);
+        .eq('id', profile.id)
+        .select('id');
 
-      if (consentError) {
+      // RLS or a missing row makes the update match nothing without returning an error.
+      if (consentError || !updatedRows?.length) {
         setError(
           [
-            `Consent could not be updated: ${consentError.message}`,
+            consentError
+              ? `Consent could not be updated: ${consentError.message}`
+              : 'Consent could not be updated: no profile record matching your signed-in account was found.',
             localEraseError ? `Local cleanup also failed: ${localEraseError}` : null,
           ]
             .filter(Boolean)

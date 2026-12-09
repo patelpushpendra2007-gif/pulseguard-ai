@@ -445,10 +445,18 @@ export default function AuthPage() {
               </div>
             )}
 
-            {(errorMsg || responderRoleWarning) && (
+            {errorMsg && (
               <div className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-950/40 p-3 text-xs text-red-200">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-                <span>{errorMsg || responderRoleWarning}</span>
+                <span>{errorMsg}</span>
+              </div>
+            )}
+
+            {/* A status note, not an error; the success message already covers a fresh application. */}
+            {!errorMsg && !infoMsg && responderRoleWarning && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/40 p-3 text-xs text-amber-200">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <span>{responderRoleWarning}</span>
               </div>
             )}
 
