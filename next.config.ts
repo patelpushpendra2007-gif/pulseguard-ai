@@ -6,11 +6,11 @@ const nextConfig: NextConfig = {
     unoptimized: true,
   },
   async rewrites() {
-    // Only proxy to the project configured in the environment. A hardcoded fallback
-    // would silently forward traffic to someone else's Supabase project.
-    const configuredUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
-    if (!configuredUrl || !/^https?:\/\//i.test(configuredUrl)) return [];
-    const supabaseUrl = configuredUrl.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+    const supabaseUrl = (
+      process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://cdqmwcyvorsopwfcokfg.supabase.co'
+    )
+      .replace(/\/rest\/v1\/?$/i, '')
+      .replace(/\/+$/, '');
 
     return [
       {
