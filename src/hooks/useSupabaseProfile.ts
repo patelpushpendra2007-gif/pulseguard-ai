@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { useRouter } from 'next/navigation';
 import { getSupabaseBrowserClient, isSupabaseClientConfigured } from '@/lib/supabase/client';
@@ -171,9 +171,15 @@ export function usePortalAccess(
   const redirectOnDenied = options.redirectOnDenied ?? true;
   const demoEvaluatorAccess = demoEvaluatorMode && evaluatorCapablePortal && !roleAuthorized;
   const authorized = roleAuthorized || demoEvaluatorAccess;
-  const effectiveProfile = demoEvaluatorAccess
-    ? buildEvaluatorProfile(allowedRoles[0] ?? 'citizen')
-    : state.profile;
+  const evaluatorRole = allowedRoles[0] ?? 'citizen';
+  // Keep one evaluator profile object per role. Portals key their data loading,
+  // polling and realtime subscriptions on `profile`, so a fresh object on every
+  // render would tear those down and restart them in a loop.
+  const evaluatorProfile = useMemo(
+    () => (demoEvaluatorAccess ? buildEvaluatorProfile(evaluatorRole) : null),
+    [demoEvaluatorAccess, evaluatorRole]
+  );
+  const effectiveProfile = evaluatorProfile ?? state.profile;
 
   useEffect(() => {
     if (!redirectOnDenied) return;
