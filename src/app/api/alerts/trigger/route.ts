@@ -5,6 +5,7 @@ import {
   isJsonObject,
   readJsonBody,
 } from '@/lib/api-security';
+import { isDemoResponderId } from '@/lib/demo/demoResponders';
 import { haversineKm } from '@/lib/dispatch';
 import { getSupabaseAdminClient, getSupabaseServerClient } from '@/lib/supabase/server';
 
@@ -75,8 +76,10 @@ async function notifyHotspotBroadcaster(title: string, message: string): Promise
 }
 
 export async function POST(request: NextRequest) {
-  const rateLimitResponse = enforceRateLimit(request, 'alerts-trigger', 8);
-  if (rateLimitResponse) return rateLimitResponse;
+  // Coarse per-IP guard first; the per-caller limit is applied once we know who is calling,
+  // so many users behind one network address (or one proxy) never block each other's SOS.
+  const ipRateLimitResponse = enforceRateLimit(request, 'alerts-trigger-ip', 60);
+  if (ipRateLimitResponse) return ipRateLimitResponse;
 
   const parsed = await readJsonBody(request, 8_192);
   if (parsed.error) return parsed.error;
@@ -113,8 +116,14 @@ export async function POST(request: NextRequest) {
     if (error || !data.user) {
       return NextResponse.json({ error: 'Your sign-in session is invalid or expired.' }, { status: 401 });
     }
-    citizenId = demoMode ? `demo:${crypto.randomUUID()}` : data.user.id;
+    // A signed-in user's SOS is always real, even if a Demo Evaluator cookie is still set:
+    // it must be linked to their account and reach real responders.
+    citizenId = data.user.id;
+    const userRateLimitResponse = enforceRateLimit(request, 'alerts-trigger', 8, 60_000, citizenId);
+    if (userRateLimitResponse) return userRateLimitResponse;
   } else if (demoMode) {
+    const demoRateLimitResponse = enforceRateLimit(request, 'alerts-trigger-demo', 8);
+    if (demoRateLimitResponse) return demoRateLimitResponse;
     citizenId = `demo:${crypto.randomUUID()}`;
   } else {
     return NextResponse.json(
@@ -144,7 +153,8 @@ export async function POST(request: NextRequest) {
     lng: parsed.value.lng,
     radius_km: radiusKm,
     status: 'active',
-    medical_profile: getMedicalProfile(parsed.value.medicalProfile),
+    // Demo alerts are readable by anyone using the demo; never store medical details there.
+    medical_profile: isDemoAlert ? {} : getMedicalProfile(parsed.value.medicalProfile),
   };
 
   try {
@@ -173,15 +183,23 @@ export async function POST(request: NextRequest) {
       .gte('lng', box.minLng)
       .lte('lng', box.maxLng)
       .limit(500);
+    // The alert is already saved. Report a dispatch problem as a warning with the alert,
+    // so the client does not retry and create a duplicate alert.
     if (respondersError) {
       console.error('Unable to load available responders:', respondersError);
-      return NextResponse.json(
-        { error: `Alert ${alert.id} was created, but responders could not be loaded.` },
-        { status: 500 }
-      );
+      return NextResponse.json({
+        alert,
+        matchedResponders: [],
+        totalNotified: 0,
+        radiusKm,
+        dispatches: [],
+        warning: 'Responders could not be loaded. Call 112 if help is urgent.',
+      });
     }
 
     const matchedResponders = (availableResponders || [])
+      // Demo alerts reach only demo units; real alerts never reach demo units.
+      .filter((responder) => isDemoResponderId(responder.id) === isDemoAlert)
       .map((responder) => ({
         ...responder,
         distance_km: haversineKm(
@@ -207,10 +225,14 @@ export async function POST(request: NextRequest) {
         .select('*');
       if (dispatchError) {
         console.error('Unable to create alert dispatches:', dispatchError);
-        return NextResponse.json(
-          { error: `Alert ${alert.id} was created, but responder notifications could not be saved.` },
-          { status: 500 }
-        );
+        return NextResponse.json({
+          alert,
+          matchedResponders,
+          totalNotified: 0,
+          radiusKm,
+          dispatches: [],
+          warning: 'Nearby responders could not be notified. Call 112 if help is urgent.',
+        });
       }
       dispatches = createdDispatches || [];
     }

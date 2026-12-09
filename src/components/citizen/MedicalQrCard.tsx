@@ -18,7 +18,8 @@ export interface MedicalQrProfileValues {
 }
 
 interface MedicalQrCardProps {
-  bloodGroup: BloodGroup | null;
+  /** Saved profile values ('' = cleared). null = no profile value; use the local copy. */
+  bloodGroup: BloodGroup | '' | null;
   allergies: string | null;
   chronicConditions: string | null;
   icePhone: string | null;
@@ -109,11 +110,13 @@ export default function MedicalQrCard({
       } catch {
         localReadError = 'Local fallback could not be read; current profile values are shown.';
       }
+      // Props are the saved profile values: '' means the field was cleared and must stay
+      // cleared; only null (no profile value available) falls back to this device's copy.
       setValues({
-        bloodGroup: bloodGroup || localValues.bloodGroup,
-        allergies: allergies || localValues.allergies,
-        chronicConditions: chronicConditions || localValues.chronicConditions,
-        icePhone: icePhone || localValues.icePhone,
+        bloodGroup: bloodGroup ?? localValues.bloodGroup,
+        allergies: allergies ?? localValues.allergies,
+        chronicConditions: chronicConditions ?? localValues.chronicConditions,
+        icePhone: icePhone ?? localValues.icePhone,
         abhaId: localValues.abhaId,
       });
       setHydrated(true);

@@ -15,6 +15,7 @@ import {
   BiometricDistressTracker,
   GRAVITY_MS2,
   OpticalPpgProcessor,
+  RolloverTracker,
   computeRmssdMs,
   evaluateCrashPhysics,
   parseBleHeartRateMeasurement,
@@ -33,6 +34,10 @@ interface BleDeviceLike {
   };
   addEventListener?: (type: string, listener: () => void) => void;
 }
+
+// Listeners stay attached to a device/characteristic object across reconnects, so they are
+// only added once per object.
+const listenedBleObjects = new WeakSet<object>();
 
 interface BleRemoteGattServerLike {
   getPrimaryService: (uuid: string | number) => Promise<{
@@ -83,6 +88,7 @@ export default function BiometricCrashPanel({
   const ppgProcessorRef = useRef(new OpticalPpgProcessor());
   const distressTrackerRef = useRef(new BiometricDistressTracker());
   const rrWindowRef = useRef<number[]>([]);
+  const rolloverTrackerRef = useRef(new RolloverTracker());
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -115,6 +121,8 @@ export default function BiometricCrashPanel({
     linearImuG: 0,
     gPeak: 0,
     tiltDeg: 0,
+    tiltSustained: false,
+    impactCorroborated: false,
     omegaDegSec: 0,
     hasHardwareSamples: false,
   });
@@ -228,6 +236,8 @@ export default function BiometricCrashPanel({
       canDeltaVKmh: obdMetrics.deltaVKmh,
       tiltDeg: imuMetrics.tiltDeg,
       omegaDegSec: imuMetrics.omegaDegSec,
+      tiltSustained: imuMetrics.tiltSustained,
+      impactCorroborated: imuMetrics.impactCorroborated,
     });
     setCrashEval(crash);
 
@@ -256,7 +266,7 @@ export default function BiometricCrashPanel({
           crash.triggerType,
           crash.triggerType === 'AUTOMOTIVE_CRASH_OBD'
             ? `Crash confirmed: ${crash.gPeak}G impact + CAN Δv ${crash.canDeltaVKmh} km/h`
-            : `Rollover confirmed: tilt ${crash.tiltDeg}° / ω ${crash.omegaDegSec}°/s`
+            : `Rollover confirmed: sustained roll ${crash.tiltDeg}° from rest after a ${crash.gPeak}G impact`
         );
       }
     }
@@ -289,7 +299,10 @@ export default function BiometricCrashPanel({
       const device = await nav.bluetooth.requestDevice({
         filters: [{ services: ['heart_rate'] }],
       });
+      const previous = bleHrDeviceRef.current;
+      if (previous && previous !== device && previous.gatt?.connected) previous.gatt.disconnect();
       bleHrDeviceRef.current = device;
+      rrWindowRef.current = [];
       setBleStatus(`Connecting ${device.name || 'HRM'}...`);
 
       const server = await device.gatt?.connect();
@@ -298,22 +311,34 @@ export default function BiometricCrashPanel({
       const char = await service.getCharacteristic('heart_rate_measurement');
 
       await char.startNotifications();
-      char.addEventListener('characteristicvaluechanged', (evt) => {
-        const reading = parseBleHeartRateMeasurement(evt.target.value);
-        setHrBpm(reading.hrBpm);
-        if (reading.rrIntervalsMs.length > 0) {
-          rrWindowRef.current = [...rrWindowRef.current, ...reading.rrIntervalsMs].slice(-30);
-          if (rrWindowRef.current.length >= 2) {
-            setRmssdMs(computeRmssdMs(rrWindowRef.current));
+      if (!listenedBleObjects.has(char)) {
+        listenedBleObjects.add(char);
+        char.addEventListener('characteristicvaluechanged', (evt) => {
+          if (bleHrDeviceRef.current !== device) return;
+          const reading = parseBleHeartRateMeasurement(evt.target.value);
+          setHrBpm(reading.hrBpm);
+          if (reading.rrIntervalsMs.length > 0) {
+            rrWindowRef.current = [...rrWindowRef.current, ...reading.rrIntervalsMs].slice(-30);
+            if (rrWindowRef.current.length >= 2) {
+              setRmssdMs(computeRmssdMs(rrWindowRef.current));
+            }
           }
-        }
-        drawPpgWaveform(rrWindowRef.current, 'GOOD');
-      });
+          drawPpgWaveform(rrWindowRef.current, 'GOOD');
+        });
+      }
 
-      device.addEventListener?.('gattserverdisconnected', () => {
-        setBleStatus('Disconnected');
-        setSensorSource('NONE');
-      });
+      if (!listenedBleObjects.has(device)) {
+        listenedBleObjects.add(device);
+        device.addEventListener?.('gattserverdisconnected', () => {
+          if (bleHrDeviceRef.current !== device) return;
+          // Never leave the last reading on screen (or in an SOS) after the strap drops.
+          rrWindowRef.current = [];
+          setHrBpm(null);
+          setRmssdMs(null);
+          setBleStatus('Disconnected');
+          setSensorSource((prev) => (prev === 'BLE_HEART_RATE' ? 'NONE' : prev));
+        });
+      }
 
       setSensorSource('BLE_HEART_RATE');
       setBleStatus(`Streaming ${device.name || 'BLE HRM'} (0x180D)`);
@@ -339,6 +364,10 @@ export default function BiometricCrashPanel({
         filters: [{ services: [NORDIC_UART_SERVICE] }],
         optionalServices: [NORDIC_UART_SERVICE],
       });
+      const previousObd = bleObdDeviceRef.current;
+      if (previousObd && previousObd !== device && previousObd.gatt?.connected) {
+        previousObd.gatt.disconnect();
+      }
       bleObdDeviceRef.current = device;
       setObdStatus(`Connecting ${device.name || 'OBD-II'}...`);
 
@@ -348,24 +377,33 @@ export default function BiometricCrashPanel({
       const txChar = await service.getCharacteristic(NORDIC_UART_TX_CHAR);
       await txChar.startNotifications();
 
-      const decoder = new TextDecoder();
-      txChar.addEventListener('characteristicvaluechanged', (evt) => {
-        const text = decoder.decode(evt.target.value.buffer);
-        const packet = parseObdBlePacket(text, prevObdSpeedRef.current);
-        if (packet) {
-          prevObdSpeedRef.current = packet.speedKmh;
-          setObdMetrics({
-            speedKmh: packet.speedKmh,
-            deltaVKmh: packet.deltaVKmh,
-            dtcCode: packet.dtcCode,
-            imuGPeak: packet.imuGPeak,
-          });
-        }
-      });
+      if (!listenedBleObjects.has(txChar)) {
+        listenedBleObjects.add(txChar);
+        const decoder = new TextDecoder();
+        txChar.addEventListener('characteristicvaluechanged', (evt) => {
+          if (bleObdDeviceRef.current !== device) return;
+          const text = decoder.decode(evt.target.value.buffer);
+          const packet = parseObdBlePacket(text, prevObdSpeedRef.current);
+          if (packet) {
+            prevObdSpeedRef.current = packet.speedKmh;
+            if (packet.imuGPeak !== null) rolloverTrackerRef.current.recordGForce(packet.imuGPeak);
+            setObdMetrics({
+              speedKmh: packet.speedKmh,
+              deltaVKmh: packet.deltaVKmh,
+              dtcCode: packet.dtcCode,
+              imuGPeak: packet.imuGPeak,
+            });
+          }
+        });
+      }
 
-      device.addEventListener?.('gattserverdisconnected', () => {
-        setObdStatus('Disconnected');
-      });
+      if (!listenedBleObjects.has(device)) {
+        listenedBleObjects.add(device);
+        device.addEventListener?.('gattserverdisconnected', () => {
+          if (bleObdDeviceRef.current !== device) return;
+          setObdStatus('Disconnected');
+        });
+      }
 
       setObdStatus(`Linked ${device.name || 'ESP32-S3 OBD-II'}`);
     } catch (err) {
@@ -386,6 +424,8 @@ export default function BiometricCrashPanel({
     }
     ppgProcessorRef.current.reset();
     setPpgActive(false);
+    setHrBpm(null);
+    setRmssdMs(null);
     setSensorSource((prev) => (prev === 'OPTICAL_CAMERA_PPG' ? 'NONE' : prev));
   }, []);
 
@@ -513,6 +553,8 @@ export default function BiometricCrashPanel({
       const linearImuG = Number((Math.abs(aTotal - GRAVITY_MS2) / GRAVITY_MS2).toFixed(3));
       const gForceTotal = Number((aTotal / GRAVITY_MS2).toFixed(2));
 
+      rolloverTrackerRef.current.recordGForce(gForceTotal);
+
       const rot = event.rotationRate;
       const omega = rot
         ? Math.max(Math.abs(rot.alpha ?? 0), Math.abs(rot.beta ?? 0), Math.abs(rot.gamma ?? 0))
@@ -532,11 +574,19 @@ export default function BiometricCrashPanel({
 
     const handleOrientation = (event: DeviceOrientationEvent) => {
       if (event.beta === null && event.gamma === null) return;
-      const tiltDeg = Number(
-        Math.max(Math.abs(event.beta ?? 0), Math.abs(event.gamma ?? 0)).toFixed(1)
-      );
-      setImuMetrics((prev) => ({ ...prev, tiltDeg, hasHardwareSamples: true }));
+      // Measured against the phone's resting orientation: an upright phone has beta≈90°.
+      const roll = rolloverTrackerRef.current.updateOrientation(event.beta ?? 0, event.gamma ?? 0);
+      setImuMetrics((prev) => ({
+        ...prev,
+        tiltDeg: Number(roll.tiltChangeDeg.toFixed(1)),
+        tiltSustained: roll.sustained,
+        impactCorroborated: roll.impactCorroborated,
+        hasHardwareSamples: true,
+      }));
     };
+
+    const rolloverTracker = rolloverTrackerRef.current;
+    rolloverTracker.reset();
 
     window.addEventListener('devicemotion', handleMotion);
     window.addEventListener('deviceorientation', handleOrientation);
@@ -544,13 +594,19 @@ export default function BiometricCrashPanel({
     return () => {
       window.removeEventListener('devicemotion', handleMotion);
       window.removeEventListener('deviceorientation', handleOrientation);
+      rolloverTracker.reset();
     };
   }, [imuActive]);
 
   useEffect(() => {
     drawPpgWaveform([], 'LOW_CONTACT');
+    const hrDevices = bleHrDeviceRef;
+    const obdDevices = bleObdDeviceRef;
     return () => {
       stopOpticalPpg();
+      for (const device of [hrDevices.current, obdDevices.current]) {
+        if (device?.gatt?.connected) device.gatt.disconnect();
+      }
     };
   }, [drawPpgWaveform, stopOpticalPpg]);
 
@@ -707,11 +763,11 @@ export default function BiometricCrashPanel({
         </div>
 
         <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
-          <div className="text-[10px] font-mono text-slate-400">ROLLOVER θ / ω</div>
+          <div className="text-[10px] font-mono text-slate-400">ROLLOVER Δθ / ω</div>
           <div className="mt-1 font-mono text-lg font-bold text-slate-100">
             {imuMetrics.tiltDeg}° / {imuMetrics.omegaDegSec}°/s
           </div>
-          <div className="font-mono text-[10px] text-slate-500">&gt;60° or &gt;90°/s</div>
+          <div className="font-mono text-[10px] text-slate-500">Δθ &gt;60° held + impact</div>
         </div>
       </div>
 

@@ -2,7 +2,13 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { normalizeSupabaseUrl } from '@/lib/supabase/url';
 
 let browserClient: SupabaseClient | null = null;
-const DEFAULT_SUPABASE_URL = 'https://cdqmwcyvorsopwfcokfg.supabase.co';
+
+// Only the project configured in the environment is used. A hardcoded fallback would
+// silently send users' sign-ins and emergency data to someone else's Supabase project.
+function configuredSupabaseUrl(): string | undefined {
+  const value = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  return value ? normalizeSupabaseUrl(value) : undefined;
+}
 
 function isValidHttpUrl(value: string | undefined): value is string {
   if (!value) return false;
@@ -22,20 +28,17 @@ function isValidAnonKey(value: string | undefined): value is string {
 }
 
 export function isSupabaseClientConfigured(): boolean {
-  const url = normalizeSupabaseUrl(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || DEFAULT_SUPABASE_URL
+  return (
+    isValidHttpUrl(configuredSupabaseUrl()) &&
+    isValidAnonKey(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
   );
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  return isValidHttpUrl(url) && isValidAnonKey(anonKey);
 }
 
 export function getSupabaseBrowserClient(): SupabaseClient | null {
   if (typeof window === 'undefined') return null;
   if (browserClient) return browserClient;
 
-  const configuredUrl = normalizeSupabaseUrl(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || DEFAULT_SUPABASE_URL
-  );
+  const configuredUrl = configuredSupabaseUrl();
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
   if (!isValidHttpUrl(configuredUrl) || !isValidAnonKey(anonKey)) {

@@ -24,7 +24,14 @@ export default function GreenCorridorPanel({
   const [corridor, setCorridor] = useState<GreenCorridorState>(() =>
     getGreenCorridorState(incident)
   );
-  const [clock, setClock] = useState(0);
+  // The panel is keyed on incident id only, so pick up updates made on other devices here.
+  const [syncedUpdatedAt, setSyncedUpdatedAt] = useState(incident.updated_at);
+  if (incident.updated_at !== syncedUpdatedAt) {
+    setSyncedUpdatedAt(incident.updated_at);
+    setCorridor(getGreenCorridorState(incident));
+  }
+  // Start from the real time so the first render doesn't show a huge ETA.
+  const [clock, setClock] = useState(() => Date.now());
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -60,9 +67,22 @@ export default function GreenCorridorPanel({
       setCorridor(next);
       const supabase = getSupabaseBrowserClient();
       if (supabase && !localOnly) {
+        // Merge into the latest notes, not the props snapshot, so concurrent triage
+        // guidance written by a responder isn't overwritten.
+        const { data: latest, error: readError } = await supabase
+          .from('incidents')
+          .select('triage_notes')
+          .eq('id', incident.id)
+          .maybeSingle();
+        if (readError) throw new Error(readError.message);
         const { error } = await supabase
           .from('incidents')
-          .update({ triage_notes: mergeGreenCorridorIntoNotes(incident.triage_notes, next) })
+          .update({
+            triage_notes: mergeGreenCorridorIntoNotes(
+              (latest?.triage_notes as Incident['triage_notes'] | undefined) ?? null,
+              next
+            ),
+          })
           .eq('id', incident.id);
         if (error) throw new Error(error.message);
         setNotice('Dispatch update synced to the incident record.');

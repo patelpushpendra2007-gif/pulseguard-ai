@@ -7,9 +7,16 @@ import {
   isUuid,
   readJsonBody,
 } from '@/lib/api-security';
-import { getSupabaseServerClient } from '@/lib/supabase/server';
+import { getSupabaseAdminClient, getSupabaseServerClient } from '@/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
+
+// Emergency emails a single account may trigger per hour.
+const HOURLY_EMAIL_QUOTA = 3;
+
+function plainHeaderText(raw: string, maxLength: number): string {
+  return raw.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLength);
+}
 
 interface DispatchNotifyBody {
   incidentId?: unknown;
@@ -24,7 +31,7 @@ function escapeHtml(raw: string): string {
 }
 
 export async function POST(req: NextRequest) {
-  const rateLimitResponse = enforceRateLimit(req, 'dispatch-notify', 6);
+  const rateLimitResponse = enforceRateLimit(req, 'dispatch-notify-ip', 30);
   if (rateLimitResponse) return rateLimitResponse;
 
   const accessToken = getBearerToken(req);
@@ -41,6 +48,8 @@ export async function POST(req: NextRequest) {
   if (authError || !userData.user) {
     return NextResponse.json({ error: 'Invalid or expired authentication session.' }, { status: 401 });
   }
+  const userRateLimitResponse = enforceRateLimit(req, 'dispatch-notify', 6, 60_000, userData.user.id);
+  if (userRateLimitResponse) return userRateLimitResponse;
 
   const parsedBody = await readJsonBody(req, 1_024);
   if (parsedBody.error) return parsedBody.error;
@@ -70,25 +79,85 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Incident not found for the authenticated user.' }, { status: 404 });
   }
 
-  const emergencyEmail = incident.emergency_contact_email?.trim();
-  if (!emergencyEmail || !emergencyEmail.includes('@')) {
+  // The recipient comes from the caller's own saved profile, not from the incident row the
+  // caller wrote, and each incident is emailed at most once.
+  const { data: ownProfile, error: profileError } = await supabase
+    .from('profiles')
+    .select('emergency_contact_email')
+    .eq('id', userData.user.id)
+    .maybeSingle();
+  if (profileError) {
+    console.error('Failed to load the emergency contact:', profileError);
+    return NextResponse.json({ error: 'Could not load your emergency contact.' }, { status: 500 });
+  }
+  const emergencyEmail = ownProfile?.emergency_contact_email?.trim();
+  if (!emergencyEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emergencyEmail)) {
     return NextResponse.json({
       configured: true,
       sent: false,
-      message: 'No valid emergency contact email is saved on the incident.',
+      message: 'No valid emergency contact email is saved in your profile.',
     });
   }
 
   const apiKey = process.env.RESEND_API_KEY;
   const fromEmail = process.env.RESEND_FROM_EMAIL?.trim();
-  if (!apiKey || apiKey.trim().length < 5 || !fromEmail) {
+  const admin = getSupabaseAdminClient();
+  if (!apiKey || apiKey.trim().length < 5 || !fromEmail || !admin) {
     return NextResponse.json(
-      { configured: false, sent: false, message: 'Configure RESEND_API_KEY and RESEND_FROM_EMAIL to send alerts.' },
+      {
+        configured: false,
+        sent: false,
+        message: 'Configure RESEND_API_KEY, RESEND_FROM_EMAIL and SUPABASE_SERVICE_ROLE_KEY to send alerts.',
+      },
       { status: 503 }
     );
   }
 
-  const victimName = escapeHtml(incident.victim_name);
+  const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const { count: recentEmails, error: quotaError } = await admin
+    .from('incidents')
+    .select('id', { count: 'exact', head: true })
+    .eq('victim_id', userData.user.id)
+    .eq('email_notified', true)
+    .gte('created_at', oneHourAgo);
+  if (quotaError) {
+    console.error('Failed to check the emergency email quota:', quotaError);
+    return NextResponse.json({ error: 'Could not send the emergency email.' }, { status: 500 });
+  }
+  if ((recentEmails ?? 0) >= HOURLY_EMAIL_QUOTA) {
+    return NextResponse.json({
+      configured: true,
+      sent: false,
+      message: 'Your emergency contact was already emailed several times this hour.',
+    });
+  }
+
+  // Claim the send atomically so concurrent or repeated calls email only once.
+  const { data: claimed, error: claimError } = await admin
+    .from('incidents')
+    .update({ email_notified: true })
+    .eq('id', incident.id)
+    .eq('victim_id', userData.user.id)
+    .eq('email_notified', false)
+    .select('id')
+    .maybeSingle();
+  if (claimError) {
+    console.error('Failed to claim the emergency email send:', claimError);
+    return NextResponse.json({ error: 'Could not send the emergency email.' }, { status: 500 });
+  }
+  if (!claimed) {
+    return NextResponse.json({
+      configured: true,
+      sent: false,
+      message: 'The emergency contact was already emailed for this incident.',
+    });
+  }
+  const releaseClaim = async () => {
+    await admin.from('incidents').update({ email_notified: false }).eq('id', incident.id);
+  };
+
+  const subjectName = plainHeaderText(incident.victim_name, 80);
+  const victimName = escapeHtml(incident.victim_name.slice(0, 120));
   const triggerType = escapeHtml(incident.trigger_type);
   const incidentId = escapeHtml(incident.id);
   const geohash = escapeHtml(incident.geohash);
@@ -104,7 +173,7 @@ export async function POST(req: NextRequest) {
     const { data, error } = await resend.emails.send({
       from: fromEmail,
       to: [emergencyEmail],
-      subject: `CODE BLUE EMERGENCY ALERT: ${incident.victim_name} (${incident.trigger_type})`,
+      subject: `CODE BLUE EMERGENCY ALERT: ${subjectName} (${incident.trigger_type})`,
       text: [
         'PULSEGUARD AI — CODE BLUE EMERGENCY DISPATCH',
         `Protected Person: ${incident.victim_name}`,
@@ -136,11 +205,13 @@ export async function POST(req: NextRequest) {
     });
 
     if (error) {
+      await releaseClaim();
       return NextResponse.json({ configured: true, sent: false, error: error.message }, { status: 502 });
     }
 
     return NextResponse.json({ configured: true, sent: true, emailId: data?.id ?? null });
   } catch (err) {
+    await releaseClaim();
     return NextResponse.json(
       { configured: true, sent: false, error: err instanceof Error ? err.message : 'Email dispatch failed.' },
       { status: 500 }

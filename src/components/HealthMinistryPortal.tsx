@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Activity,
   Clock3,
@@ -82,6 +82,8 @@ interface LiveMetrics {
   totalIncidents: number | null;
   goldenHourSaves: number | null;
   averageResponseMinutes: number | null;
+  /** Live accepted-incident samples behind the average; 0 means show "—", null means not live. */
+  responseSampleCount: number | null;
   activeResponders: number | null;
   aedUptime: number | null;
   incidents: IncidentAggregate[];
@@ -100,10 +102,13 @@ interface ZonePoint {
   silentSos: number;
 }
 
+const REALTIME_REFRESH_MIN_INTERVAL_MS = 10_000;
+
 const EMPTY_METRICS: LiveMetrics = {
   totalIncidents: null,
   goldenHourSaves: null,
   averageResponseMinutes: null,
+  responseSampleCount: null,
   activeResponders: null,
   aedUptime: null,
   incidents: [],
@@ -356,9 +361,14 @@ export default function HealthMinistryPortal() {
     () => null
   );
 
-  const applyEvaluatorMetrics = useCallback(async (message: string) => {
+  // Bumped per loadMetrics call so a slow, older response can't overwrite a newer one.
+  const metricsRequestRef = useRef(0);
+
+  const applyEvaluatorMetrics = useCallback(async (message: string, isCurrent: () => boolean) => {
     const baseline = PERIOD_DATASETS[timeframe].metrics;
-    const incidents = (await readEvaluatorIncidents()).map((incident) => ({
+    const evaluatorIncidents = await readEvaluatorIncidents();
+    if (!isCurrent()) return;
+    const incidents = evaluatorIncidents.map((incident) => ({
       id: incident.id,
       status: incident.status,
       trigger_type: incident.trigger_type,
@@ -381,6 +391,7 @@ export default function HealthMinistryPortal() {
       totalIncidents: baseline.totalIncidents + incidents.length,
       goldenHourSaves: baseline.goldenHourSaves + timelySaves,
       averageResponseMinutes: baseline.averageResponseMinutes,
+      responseSampleCount: null,
       activeResponders: baseline.activeResponders,
       aedUptime: baseline.aedUptime,
       incidents,
@@ -389,10 +400,14 @@ export default function HealthMinistryPortal() {
     setDemoFallbackActive(true);
   }, [timeframe]);
 
-  const loadMetrics = useCallback(async () => {
+  const loadMetrics = useCallback(async (isActive: () => boolean) => {
+    const requestId = ++metricsRequestRef.current;
+    const isCurrent = () => isActive() && metricsRequestRef.current === requestId;
+
     if (demoEvaluatorAccess) {
       await applyEvaluatorMetrics(
-        'Synthetic evaluator data only. No Supabase data is read or changed.'
+        'Synthetic evaluator data only. No Supabase data is read or changed.',
+        isCurrent
       );
       return;
     }
@@ -439,7 +454,8 @@ export default function HealthMinistryPortal() {
         { count: 'exact' }
       )
       .gte('created_at', start.toISOString())
-      .order('created_at', { ascending: true })
+      // Newest first so the 1000-row cap drops the oldest rows; charts bucket by date.
+      .order('created_at', { ascending: false })
       .limit(1000);
 
     const [incidentResult, responderResult, aedTotalResult, aedOnlineResult] = await Promise.all([
@@ -460,6 +476,7 @@ export default function HealthMinistryPortal() {
         .eq('node_type', 'PULSEBOX_AED')
         .eq('status', 'ONLINE'),
     ]);
+    if (!isCurrent()) return;
 
     const errors = [
       incidentResult.error,
@@ -469,7 +486,8 @@ export default function HealthMinistryPortal() {
     ].filter((error): error is NonNullable<typeof error> => error !== null);
     if (errors.length && demoEvaluatorMode) {
       await applyEvaluatorMetrics(
-        `Live aggregates are restricted (${errors.map((error) => error.message).join('; ')}); showing synthetic preview data.`
+        `Live aggregates are restricted (${errors.map((error) => error.message).join('; ')}); showing synthetic preview data.`,
+        isCurrent
       );
       return;
     }
@@ -530,9 +548,8 @@ export default function HealthMinistryPortal() {
       goldenHourSaves: incidentResult.error ? null : timelySaves,
       averageResponseMinutes: responseTimes.length
         ? responseTimes.reduce((sum, value) => sum + value, 0) / responseTimes.length
-        : incidentResult.error
-          ? null
-          : 0,
+        : null,
+      responseSampleCount: incidentResult.error ? null : responseTimes.length,
       activeResponders: responderResult.error ? null : responderResult.count ?? 0,
       aedUptime:
         aedTotalResult.error || aedOnlineResult.error || aedTotal === null
@@ -547,12 +564,31 @@ export default function HealthMinistryPortal() {
 
   useEffect(() => {
     if (!authorized) return;
+    let active = true;
+    const isActive = () => active;
     const refreshMetrics = () => {
-      void loadMetrics().catch((error: unknown) => {
+      void loadMetrics(isActive).catch((error: unknown) => {
+        if (!active) return;
         setDataError(
           `Metrics update failed: ${error instanceof Error ? error.message : 'Unknown error.'}`
         );
       });
+    };
+    // Responder GPS updates hit `profiles` many times a second; coalesce realtime events
+    // into at most one full reload per REALTIME_REFRESH_MIN_INTERVAL_MS (trailing).
+    let realtimeTimer: number | null = null;
+    let lastRealtimeRefreshAt = 0;
+    const scheduleRealtimeRefresh = () => {
+      if (realtimeTimer !== null) return;
+      const wait = Math.max(
+        0,
+        lastRealtimeRefreshAt + REALTIME_REFRESH_MIN_INTERVAL_MS - Date.now()
+      );
+      realtimeTimer = window.setTimeout(() => {
+        realtimeTimer = null;
+        lastRealtimeRefreshAt = Date.now();
+        refreshMetrics();
+      }, wait);
     };
     const initialLoad = setTimeout(() => {
       refreshMetrics();
@@ -563,14 +599,24 @@ export default function HealthMinistryPortal() {
     const supabase = demoEvaluatorAccess ? null : getSupabaseBrowserClient();
     const channel = supabase
       ?.channel('ministry-aggregate-refresh')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'incidents' }, refreshMetrics)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, refreshMetrics)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'incidents' },
+        scheduleRealtimeRefresh
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'profiles' },
+        scheduleRealtimeRefresh
+      )
       .subscribe();
     const unsubscribeDemos = subscribeDemoIncidents(refreshMetrics);
     const unsubscribeEvaluator = subscribeEvaluatorIncidents(refreshMetrics);
 
     return () => {
+      active = false;
       clearTimeout(initialLoad);
+      if (realtimeTimer !== null) window.clearTimeout(realtimeTimer);
       window.clearInterval(refreshInterval);
       if (supabase && channel) void supabase.removeChannel(channel);
       unsubscribeDemos();
@@ -594,16 +640,21 @@ export default function HealthMinistryPortal() {
   const periodMetrics = PERIOD_DATASETS[timeframe].metrics;
   const totalIncidents = liveMetrics.totalIncidents ?? periodMetrics.totalIncidents;
   const goldenHourSaves = liveMetrics.goldenHourSaves ?? periodMetrics.goldenHourSaves;
-  const averageResponse = liveMetrics.averageResponseMinutes ?? periodMetrics.averageResponseMinutes;
-  const activeResponders = periodMetrics.activeResponders;
-  const aedUptime = periodMetrics.aedUptime;
+  // null = live data loaded but no accepted incidents to average; rendered as "—".
+  const averageResponse: number | null =
+    liveMetrics.responseSampleCount === 0
+      ? null
+      : liveMetrics.averageResponseMinutes ?? periodMetrics.averageResponseMinutes;
+  const activeResponders = liveMetrics.activeResponders ?? periodMetrics.activeResponders;
+  const aedUptime = liveMetrics.aedUptime ?? periodMetrics.aedUptime;
+  const averageResponseLabel = averageResponse === null ? '—' : averageResponse.toFixed(1);
 
   const exportSummary = () => {
     const rows = [
       ['Metric', 'Value', 'Timeframe'],
       ['Total incidents', totalIncidents, timeframe],
       ['Golden-hour saves', goldenHourSaves, timeframe],
-      ['Average response time (minutes)', averageResponse.toFixed(1), timeframe],
+      ['Average response time (minutes)', averageResponseLabel, timeframe],
       ['Active verified responders', activeResponders, timeframe],
       ['PulseBox AED uptime (%)', aedUptime.toFixed(1), timeframe],
     ];
@@ -635,7 +686,7 @@ export default function HealthMinistryPortal() {
     },
     {
       label: 'Average Response Time',
-      value: `${averageResponse.toFixed(1)} min`,
+      value: averageResponse === null ? '—' : `${averageResponseLabel} min`,
       detail: 'Incident creation to responder acceptance',
       icon: Clock3,
       color: 'text-cyan-300',

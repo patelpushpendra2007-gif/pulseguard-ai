@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BrainCircuit } from 'lucide-react';
 import { FALLBACK_EMERGENCY_TRIAGE, isEmergencyTriageGuidance } from '@/lib/emergency-triage';
 import type { EmergencyTriageGuidance, TriggerType } from '@/types/pulseguard';
@@ -26,9 +26,12 @@ export default function EmergencyTriageCard({
     key: string;
     guidance: EmergencyTriageGuidance;
   } | null>(null);
+  // The token rotates on every refresh; keep it out of the request key so a refresh
+  // doesn't re-run triage (a Gemini call) and flip the card back to PREPARING.
+  const accessTokenRef = useRef(accessToken);
+  const hasAccessToken = Boolean(accessToken);
   const requestKey = JSON.stringify([
     incidentId,
-    accessToken,
     incidentType,
     heartRate,
     bloodGroup,
@@ -36,7 +39,12 @@ export default function EmergencyTriageCard({
   ]);
 
   useEffect(() => {
-    if (!accessToken) return;
+    accessTokenRef.current = accessToken;
+  }, [accessToken]);
+
+  useEffect(() => {
+    const token = accessTokenRef.current;
+    if (!hasAccessToken || !token) return;
 
     const controller = new AbortController();
 
@@ -44,7 +52,7 @@ export default function EmergencyTriageCard({
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${accessToken}`,
+        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({
         incidentId,
@@ -76,7 +84,7 @@ export default function EmergencyTriageCard({
       })
 
     return () => controller.abort();
-  }, [accessToken, allergies, bloodGroup, heartRate, incidentId, incidentType, requestKey]);
+  }, [allergies, bloodGroup, hasAccessToken, heartRate, incidentId, incidentType, requestKey]);
 
   const currentResult = result?.key === requestKey ? result.guidance : null;
   const guidance = currentResult ??

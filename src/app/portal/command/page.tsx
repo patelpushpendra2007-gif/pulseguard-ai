@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
@@ -18,6 +18,7 @@ import GreenCorridorPanel from '@/components/command/GreenCorridorPanel';
 import type { MapMarkerPoint } from '@/components/LiveIncidentMap';
 import { usePortalAccess } from '@/hooks/useSupabaseProfile';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
+import { PROFILE_COLUMNS } from '@/lib/supabase/profileColumns';
 import {
   isDemoIncident,
   mergeDemoIncidents,
@@ -32,6 +33,7 @@ import {
   updateEvaluatorIncident,
 } from '@/lib/demo/evaluatorData';
 import {
+  DRIVING_SPEED_MPS,
   estimateEtaSeconds,
   formatDistance,
   formatEta,
@@ -54,6 +56,21 @@ const NEXT_STATUS_OPTIONS: Record<IncidentStatus, IncidentStatus[]> = {
   STABILIZED: ['CLOSED'],
   CLOSED: [],
 };
+
+// Without an assigned responder the only valid move is CLOSED; DISPATCHED/EN_ROUTE/
+// STABILIZED would orphan the incident (no responder will ever pick it up).
+function getNextStatusOptions(incident: Incident): IncidentStatus[] {
+  const options = NEXT_STATUS_OPTIONS[incident.status];
+  return incident.responder_id ? options : options.filter((status) => status === 'CLOSED');
+}
+
+const FALLBACK_POLL_MS = 15_000;
+
+function uniqueChannelSuffix(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
 
 function getAesGcmAuthTagHex(frameBase64: string): string | null {
   try {
@@ -151,7 +168,7 @@ export default function CommandDeskPortalPage() {
         supabase.from('incidents').select('*').order('created_at', { ascending: false }).limit(100),
         supabase
           .from('profiles')
-          .select('*')
+          .select(PROFILE_COLUMNS)
           .eq('role', 'responder')
           .eq('is_available', true),
         supabase.from('hardware_nodes').select('*'),
@@ -172,7 +189,7 @@ export default function CommandDeskPortalPage() {
     setCommandError(null);
     setDemoFallbackActive(false);
     setIncidents(mergeDemoIncidents((incRows as Incident[]) || [], readDemoIncidents()));
-    setResponders((respRows as Profile[]) || []);
+    setResponders((respRows as unknown as Profile[]) || []);
     setHardwareNodes((nodeRows as HardwareNode[]) || []);
   }, [applyEvaluatorData, demoEvaluatorAccess, demoEvaluatorMode, profile]);
 
@@ -200,38 +217,55 @@ export default function CommandDeskPortalPage() {
     return () => clearTimeout(t);
   }, [loadCommandFeed]);
 
+  // Realtime reads the loader through a ref so it only resubscribes when the user changes.
+  const loadCommandFeedRef = useRef(loadCommandFeed);
+  useEffect(() => {
+    loadCommandFeedRef.current = loadCommandFeed;
+  }, [loadCommandFeed]);
+  const profileId = profile?.id ?? null;
+
   useEffect(() => {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase || !profile || demoEvaluatorAccess) return;
+    if (!supabase || !profileId || demoEvaluatorAccess) return;
 
+    const refresh = (label: string) => {
+      void loadCommandFeedRef.current().catch((error: unknown) => {
+        setCommandError(
+          `Command ${label} refresh failed: ${
+            error instanceof Error ? error.message : 'Unknown error.'
+          }`
+        );
+      });
+    };
+
+    // removeChannel() is async: reusing a fixed name on re-run can hand back the
+    // still-leaving channel, whose subscribe() is then a no-op.
+    let subscribed = false;
     const channel = supabase
-      .channel('command-desk-realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'incidents' }, () => {
-        void loadCommandFeed().catch((error: unknown) => {
-          setCommandError(
-            `Command incident refresh failed: ${
-              error instanceof Error ? error.message : 'Unknown error.'
-            }`
-          );
-        });
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
-        void loadCommandFeed().catch((error: unknown) => {
-          setCommandError(
-            `Command profile refresh failed: ${
-              error instanceof Error ? error.message : 'Unknown error.'
-            }`
-          );
-        });
-      })
-      .subscribe();
+      .channel(`command-desk-${uniqueChannelSuffix()}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'incidents' }, () =>
+        refresh('incident')
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () =>
+        refresh('profile')
+      )
+      .subscribe((status) => {
+        subscribed = status === 'SUBSCRIBED';
+      });
+
+    // Slow fallback poll so the desk never freezes while realtime is down.
+    const pollId = window.setInterval(() => {
+      if (!subscribed) refresh('fallback');
+    }, FALLBACK_POLL_MS);
 
     return () => {
-      supabase.removeChannel(channel);
+      window.clearInterval(pollId);
+      void supabase.removeChannel(channel);
     };
-  }, [demoEvaluatorAccess, profile, loadCommandFeed]);
+  }, [demoEvaluatorAccess, profileId]);
 
   const handleLifecycleTransition = async (incident: Incident, targetStatus: IncidentStatus) => {
+    if (!getNextStatusOptions(incident).includes(targetStatus)) return;
     if (demoEvaluatorAccess || demoFallbackActive) {
       const timestamp = new Date().toISOString();
       try {
@@ -284,7 +318,11 @@ export default function CommandDeskPortalPage() {
       localUpdates.ephemeral_key_revoked_at = nowIso;
     }
 
-    if (!supabase) {
+    // Simulated incidents that only exist on this device are updated locally.
+    const localOnlyDemo = readDemoIncidents().some(
+      (demoIncident) => demoIncident.id === incident.id && !demoIncident.synced
+    );
+    if (!supabase || localOnlyDemo) {
       if (!isDemoIncident(incident)) {
         setCommandError('Supabase is unavailable; only simulated incidents can be updated locally.');
         return;
@@ -293,13 +331,24 @@ export default function CommandDeskPortalPage() {
       return;
     }
 
-    const { error } = await supabase.from('incidents').update(updates).eq('id', incident.id);
+    const { data: changedRows, error } = await supabase
+      .from('incidents')
+      .update(updates)
+      .eq('id', incident.id)
+      .eq('status', incident.status)
+      .select('id');
     if (error) {
       setCommandError(error.message);
-    } else {
-      updateLocalDemoIncident(incident.id, localUpdates);
-      await loadCommandFeed();
+      return;
     }
+    if (!changedRows || changedRows.length === 0) {
+      // Refresh first: a successful load clears commandError.
+      await loadCommandFeed();
+      setCommandError('This incident changed elsewhere; the live status has been refreshed.');
+      return;
+    }
+    updateLocalDemoIncident(incident.id, localUpdates);
+    await loadCommandFeed();
   };
 
   const filteredIncidents = useMemo(
@@ -510,7 +559,7 @@ export default function CommandDeskPortalPage() {
               </label>
             )}
             <GreenCorridorPanel
-              key={`${corridorIncident.id}:${corridorIncident.updated_at}`}
+              key={corridorIncident.id}
               incident={corridorIncident}
               localOnly={demoEvaluatorAccess || demoFallbackActive}
             />
@@ -665,7 +714,7 @@ export default function CommandDeskPortalPage() {
                               Responder: {inc.responder_name}
                               {respDistM !== null
                                 ? ` · ${formatDistance(respDistM)} (ETA ${formatEta(
-                                    estimateEtaSeconds(respDistM)
+                                    estimateEtaSeconds(respDistM, DRIVING_SPEED_MPS)
                                   )})`
                                 : ''}
                             </span>
@@ -721,7 +770,7 @@ export default function CommandDeskPortalPage() {
 
                       <div className="flex flex-wrap items-center gap-1.5">
                         <FamilyTrackLinkButton incidentId={inc.id} compact />
-                        {NEXT_STATUS_OPTIONS[inc.status].map((nextSt) => (
+                        {getNextStatusOptions(inc).map((nextSt) => (
                           <button
                             key={nextSt}
                             type="button"
