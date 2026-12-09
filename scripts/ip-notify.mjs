@@ -320,17 +320,6 @@ const server = http.createServer((req, res) => {
     if (!isLoopback(req) && !hasValidToken(req)) {
       return json(res, 403, { error: 'Alerts can only be triggered from the host machine.' });
     }
-    // Block cross-site form posts from other pages open on the host: a JSON content type
-    // forces a CORS preflight (which this server never approves), and a browser Origin must
-    // be this server itself.
-    const contentType = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-    if (contentType !== 'application/json') {
-      return json(res, 415, { error: 'Send the alert as application/json.' });
-    }
-    const origin = req.headers.origin;
-    if (origin && origin !== `http://${req.headers.host}`) {
-      return json(res, 403, { error: 'Cross-site alert requests are not allowed.' });
-    }
 
     let size = 0;
     const chunks = [];
