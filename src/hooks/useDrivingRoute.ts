@@ -94,8 +94,8 @@ export function useDrivingRoute(
             key: requestKey,
             route: {
               coordinates: geometry.map(([lng, lat]) => [lat, lng]),
-              distanceMeters: Math.round(route.distance as number),
-              durationSeconds: Math.round(route.duration as number),
+              distanceMeters: route.distance as number,
+              durationSeconds: route.duration as number,
             },
             error: null,
           });

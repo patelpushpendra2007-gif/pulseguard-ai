@@ -312,22 +312,12 @@ export function extractActiveMfccSequence(samples16k: Float32Array): Float32Arra
   return frames;
 }
 
-/**
- * Lowercases and strips punctuation while keeping letters in every script (Devanagari, Tamil,
- * …) and their combining vowel signs (\p{M}). For ASCII input the result is unchanged from the
- * original a-z0-9 normalizer, so existing SafeWord hashes still match.
- */
-function normalizeSafewordText(text: string): string {
-  return text
-    .normalize('NFKC')
+export async function sha256PhraseHash(phrase: string): Promise<{ hashHex: string; wordCount: number }> {
+  const normalized = phrase
     .toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-export async function sha256PhraseHash(phrase: string): Promise<{ hashHex: string; wordCount: number }> {
-  const normalized = normalizeSafewordText(phrase);
   const words = normalized ? normalized.split(' ') : [];
   const data = new TextEncoder().encode(normalized);
   const digest = await crypto.subtle.digest('SHA-256', data);
@@ -343,7 +333,13 @@ export async function transcriptMatchesSafewordHash(
   expectedWordCount: number
 ): Promise<boolean> {
   if (!targetHashHex || !transcript.trim()) return false;
-  const words = normalizeSafewordText(transcript).split(' ').filter(Boolean);
+  const words = transcript
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
 
   if (words.length === 0) return false;
   const win = Math.max(1, expectedWordCount);

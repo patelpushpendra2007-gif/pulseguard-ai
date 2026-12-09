@@ -1,10 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { useRouter } from 'next/navigation';
 import { getSupabaseBrowserClient, isSupabaseClientConfigured } from '@/lib/supabase/client';
-import { PROFILE_COLUMNS } from '@/lib/supabase/profileColumns';
 import {
   isDemoEvaluatorEnabled,
   subscribeDemoEvaluatorMode,
@@ -26,12 +25,8 @@ export function useSupabaseProfile(): SupabaseProfileState {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Only the latest fetch may write state, so a slow response can't overwrite a newer one
-  // (e.g. a SIGNED_OUT null).
-  const fetchSeqRef = useRef(0);
 
   const fetchProfile = useCallback(async (activeSession: Session | null) => {
-    const requestId = ++fetchSeqRef.current;
     const supabase = getSupabaseBrowserClient();
     if (!supabase || !activeSession?.user) {
       setProfile(null);
@@ -40,32 +35,18 @@ export function useSupabaseProfile(): SupabaseProfileState {
       return;
     }
 
-    // safeword_hash is not selectable from the table; only its owner can read it, via RPC.
-    const [{ data, error: queryErr }, { data: safewordHash, error: safewordErr }] = await Promise.all([
-      supabase
-        .from('profiles')
-        .select(PROFILE_COLUMNS)
-        .eq('id', activeSession.user.id)
-        .maybeSingle(),
-      supabase.rpc('get_my_safeword_hash'),
-    ]);
-
-    if (requestId !== fetchSeqRef.current) return;
+    const { data, error: queryErr } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', activeSession.user.id)
+      .maybeSingle();
 
     if (queryErr) {
       setError(queryErr.message);
       setProfile(null);
     } else if (data) {
       setError(null);
-      if (safewordErr) console.warn('Could not load the saved safeword:', safewordErr.message);
-      const next = {
-        ...(data as unknown as Omit<Profile, 'safeword_hash'>),
-        safeword_hash: typeof safewordHash === 'string' ? safewordHash : null,
-      } as Profile;
-      // Keep the same object when nothing changed; portals key effects on `profile`.
-      setProfile((previous) =>
-        previous && JSON.stringify(previous) === JSON.stringify(next) ? previous : next
-      );
+      setProfile(data as Profile);
     } else {
       setProfile(null);
       setError('Your profile was not provisioned. Contact your PulseGuard administrator.');
@@ -100,11 +81,9 @@ export function useSupabaseProfile(): SupabaseProfileState {
       fetchProfile(data.session);
     });
 
-    const { data: authSub } = supabase.auth.onAuthStateChange((event, nextSession) => {
+    const { data: authSub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       if (!mounted) return;
       setSession(nextSession);
-      // Token refreshes (hourly) don't change the user, so the profile stays as is.
-      if (event === 'TOKEN_REFRESHED') return;
       fetchProfile(nextSession);
     });
 
@@ -138,18 +117,13 @@ const ALL_EVALUATOR_ROLES: readonly UserRole[] = [
   'admin',
 ];
 
-const EVALUATOR_RESPONDER_PROFILE_ID = 'd3d30000-0000-4000-8000-0000000000b1';
-const EVALUATOR_DEFAULT_PROFILE_ID = 'd3d30000-0000-4000-8000-0000000000a1';
-
-/** True for the synthetic profile that Demo Evaluator access substitutes for a real one. */
-export function isEvaluatorProfileId(id: string): boolean {
-  return id === EVALUATOR_RESPONDER_PROFILE_ID || id === EVALUATOR_DEFAULT_PROFILE_ID;
-}
-
 function buildEvaluatorProfile(role: UserRole): Profile {
   const nowIso = new Date().toISOString();
   return {
-    id: role === 'responder' ? EVALUATOR_RESPONDER_PROFILE_ID : EVALUATOR_DEFAULT_PROFILE_ID,
+    id:
+      role === 'responder'
+        ? 'd3d30000-0000-4000-8000-0000000000b1'
+        : 'd3d30000-0000-4000-8000-0000000000a1',
     role,
     full_name: `Evaluator Demo (${role.toUpperCase()})`,
     blood_group: 'O+',

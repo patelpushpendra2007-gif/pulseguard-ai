@@ -1,12 +1,10 @@
 import { NextResponse } from 'next/server';
 import { enforceRateLimit } from '@/lib/api-security';
-import { DRIVING_SPEED_MPS, estimateEtaSeconds, haversineMeters } from '@/lib/geohash';
+import { estimateEtaSeconds, haversineMeters } from '@/lib/geohash';
 import { getSupabaseAdminClient } from '@/lib/supabase/server';
 import type { IncidentStatus } from '@/types/pulseguard';
 
 const TRACKING_TTL_MS = 24 * 60 * 60 * 1000;
-// Live per-incident status: never let a browser or CDN cache it.
-const NO_STORE = { 'Cache-Control': 'no-store' };
 
 interface TrackingIncidentRow {
   id: string;
@@ -63,12 +61,12 @@ export async function GET(
 
   const incident = data as TrackingIncidentRow;
   if (incident.status === 'CLOSED') {
-    return NextResponse.json({ state: 'closed' as const }, { headers: NO_STORE });
+    return NextResponse.json({ state: 'closed' as const });
   }
 
   const expiresAt = new Date(incident.created_at).getTime() + TRACKING_TTL_MS;
   if (!Number.isFinite(expiresAt) || Date.now() >= expiresAt) {
-    return NextResponse.json({ state: 'expired' as const }, { headers: NO_STORE });
+    return NextResponse.json({ state: 'expired' as const });
   }
 
   const notes = incident.triage_notes || {};
@@ -93,7 +91,7 @@ export async function GET(
         )
       : responderDistance === null
         ? null
-        : estimateEtaSeconds(responderDistance, DRIVING_SPEED_MPS);
+        : estimateEtaSeconds(responderDistance);
 
   return NextResponse.json({
     state: 'active' as const,
@@ -108,5 +106,5 @@ export async function GET(
       hospitalPreAlertPrepared: typeof corridor.hospitalPreAlertAt === 'string',
     },
     expiresAt: new Date(expiresAt).toISOString(),
-  }, { headers: NO_STORE });
+  });
 }

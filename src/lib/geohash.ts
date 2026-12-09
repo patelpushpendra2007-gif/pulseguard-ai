@@ -49,9 +49,6 @@ export function isWithinRadiusMeters(
   return haversineMeters(a.lat, a.lng, b.lat, b.lng) <= radiusMeters;
 }
 
-/** Typical urban driving speed (~30 km/h) for vehicle ETAs; the default below is walking pace. */
-export const DRIVING_SPEED_MPS = 8.3;
-
 export function estimateEtaSeconds(
   distanceMeters: number,
   speedMetersPerSecond = 3.2
@@ -68,10 +65,9 @@ export function formatDistance(meters: number): string {
 }
 
 export function formatEta(seconds: number): string {
-  const totalSeconds = Number.isFinite(seconds) ? Math.round(seconds) : 0;
-  if (totalSeconds <= 0) return 'Arriving';
-  const mins = Math.floor(totalSeconds / 60);
-  const remSecs = totalSeconds % 60;
+  if (!Number.isFinite(seconds) || seconds <= 0) return 'Arriving';
+  const mins = Math.floor(seconds / 60);
+  const remSecs = seconds % 60;
   if (mins === 0) return `${remSecs}s`;
   return `${mins}m ${remSecs.toString().padStart(2, '0')}s`;
 }

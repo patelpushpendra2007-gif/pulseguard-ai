@@ -337,8 +337,6 @@ export async function POST(req: NextRequest) {
         sms_frame_64b_b64: cryptoPacket.smsFrame64BBase64,
         payload_sha256: cryptoPacket.payloadSha256Hex,
         offline_queued: false,
-        // The packet key seed includes nowIso; store it so the key can be re-derived.
-        created_at: nowIso,
       })
       .select('id')
       .single();

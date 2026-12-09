@@ -18,7 +18,6 @@ import {
   VolumeX,
 } from 'lucide-react';
 import AppNavbar from '@/components/AppNavbar';
-import DemoEvaluatorBadge from '@/components/DemoEvaluatorBadge';
 import HospitalHandoverCard from '@/components/responder/HospitalHandoverCard';
 import GoodSamaritanCertificate from '@/components/responder/GoodSamaritanCertificate';
 import EmergencyTriageCard from '@/components/EmergencyTriageCard';
@@ -37,9 +36,7 @@ import {
   subscribeDemoIncidents,
   updateLocalDemoIncident,
 } from '@/lib/demo/simulation';
-import { getEvaluatorHardwareNodes } from '@/lib/demo/evaluatorData';
 import {
-  DRIVING_SPEED_MPS,
   encodeGeoHash,
   estimateEtaSeconds,
   formatDistance,
@@ -48,54 +45,12 @@ import {
 } from '@/lib/geohash';
 import type { HardwareNode, Incident, IncidentStatus, TriageGuidance } from '@/types/pulseguard';
 
-const LOCATION_WRITE_INTERVAL_MS = 10_000;
-const LOCATION_WRITE_MIN_MOVE_M = 25;
-const OPEN_ASSIGNED_STATUSES: IncidentStatus[] = ['DISPATCHED', 'EN_ROUTE', 'STABILIZED'];
-const INCIDENT_STATUS_RANK: Record<IncidentStatus, number> = {
-  ACTIVE: 0,
-  DISPATCHED: 1,
-  EN_ROUTE: 2,
-  STABILIZED: 3,
-  CLOSED: 4,
-};
-const DISPATCH_STATUS_RANK: Record<DispatchStatus, number> = {
-  notified: 0,
-  accepted: 1,
-  en_route: 2,
-  resolved: 3,
-};
-// alerts.status starts as 'active' and then mirrors the accepting unit's dispatch status.
-const ALERT_STATUS_RANK: Record<string, number> = {
-  active: 0,
-  notified: 0,
-  accepted: 1,
-  en_route: 2,
-  resolved: 3,
-};
-const CLAIMABLE_ALERT_STATUSES = ['active', 'notified'];
-const CLOSED_ALERT_STATUSES = new Set(['resolved', 'cancelled']);
-
-function alertStatusesBefore(next: DispatchStatus): string[] {
-  return Object.keys(ALERT_STATUS_RANK).filter(
-    (status) => ALERT_STATUS_RANK[status] < DISPATCH_STATUS_RANK[next]
-  );
-}
-
-function isLocalOnlyDemoIncident(id: string): boolean {
-  return readDemoIncidents().some((incident) => incident.id === id && !incident.synced);
-}
-
-function uniqueChannelSuffix(): string {
-  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
-
 export default function ResponderPortalPage() {
   const router = useRouter();
-  const { loading, profile, session, refreshProfile, authorized, demoEvaluatorAccess } =
-    usePortalAccess('responder', { redirectOnDenied: false });
-  const profileId = profile?.id ?? null;
+  const { loading, profile, session, refreshProfile, authorized } = usePortalAccess(
+    'responder',
+    { redirectOnDenied: false }
+  );
 
   const isOnline = Boolean(profile?.is_available);
   const [responderCoords, setResponderCoords] = useState<{
@@ -182,15 +137,9 @@ export default function ResponderPortalPage() {
   const loadMeshData = useCallback(async () => {
     const supabase = getSupabaseBrowserClient();
     if (!profile) return;
-    // Demo evaluator access (possibly on top of a real dispatcher/admin session) never
-    // reads live incidents; it only shows simulated ones stored on this device.
-    if (!supabase || demoEvaluatorAccess) {
+    if (!supabase) {
       setIncidents(mergeDemoIncidents([], readDemoIncidents()));
-      setPulseBoxes(
-        demoEvaluatorAccess
-          ? getEvaluatorHardwareNodes().filter((node) => node.node_type === 'PULSEBOX_AED')
-          : []
-      );
+      setPulseBoxes([]);
       return;
     }
 
@@ -231,7 +180,7 @@ export default function ResponderPortalPage() {
     setIncidents(rows);
     setRecentlyClosedIncident((closedData?.[0] as Incident | undefined) ?? null);
     setPulseBoxes((pbData as HardwareNode[]) || []);
-  }, [profile, playAlertChime, demoEvaluatorAccess]);
+  }, [profile, playAlertChime]);
 
   const loadRadiusDispatches = useCallback(async () => {
     const supabase = getSupabaseBrowserClient();
@@ -304,12 +253,7 @@ export default function ResponderPortalPage() {
     const rows = dispatches.flatMap((dispatch) => {
       const alert = alertById.get(dispatch.alert_id);
       const responder = responderById.get(dispatch.responder_id);
-      if (!alert || !responder) return [];
-      // A resolved/cancelled alert leaves every unit's queue, even where that unit's
-      // own dispatch row was never updated.
-      if (CLOSED_ALERT_STATUSES.has(alert.status)) return [];
-      if (demoEvaluatorAccess && !alert.citizen_id.startsWith('demo:')) return [];
-      return [{ dispatch, alert, responder }];
+      return alert && responder ? [{ dispatch, alert, responder }] : [];
     });
 
     if (hasLoadedRadiusSnapshotRef.current) {
@@ -334,16 +278,7 @@ export default function ResponderPortalPage() {
     knownRadiusDispatchIdsRef.current = new Set(rows.map((row) => row.dispatch.id));
     hasLoadedRadiusSnapshotRef.current = true;
     setRadiusDispatches(rows);
-  }, [playAlertChime, demoEvaluatorAccess]);
-
-  // Realtime and polling read the loaders through refs so they don't resubscribe every
-  // time a loader's identity changes (profile refresh, mute toggle, ...).
-  const loadMeshDataRef = useRef(loadMeshData);
-  const loadRadiusDispatchesRef = useRef(loadRadiusDispatches);
-  useEffect(() => {
-    loadMeshDataRef.current = loadMeshData;
-    loadRadiusDispatchesRef.current = loadRadiusDispatches;
-  }, [loadMeshData, loadRadiusDispatches]);
+  }, [playAlertChime]);
 
   useEffect(() => subscribeDemoIncidents(() => void loadMeshData()), [loadMeshData]);
 
@@ -358,26 +293,26 @@ export default function ResponderPortalPage() {
   // Realtime <2s Code Blue alert subscription
   useEffect(() => {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase || !profileId) return;
+    if (!supabase || !profile) return;
 
-    // removeChannel() is async: reusing a fixed name on re-run can hand back the
-    // still-leaving channel, whose subscribe() is then a no-op.
     const channel = supabase
-      .channel(`responder-mesh-${uniqueChannelSuffix()}`)
+      .channel('responder-mesh-incidents')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'incidents' },
-        () => void loadMeshDataRef.current()
+        () => {
+          loadMeshData();
+        }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'alerts' },
-        () => void loadRadiusDispatchesRef.current()
+        () => void loadRadiusDispatches()
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'alert_dispatches' },
-        () => void loadRadiusDispatchesRef.current()
+        () => void loadRadiusDispatches()
       )
       .subscribe((status) => setRealtimeConnected(status === 'SUBSCRIBED'));
 
@@ -385,16 +320,16 @@ export default function ResponderPortalPage() {
       void supabase.removeChannel(channel);
       setRealtimeConnected(false);
     };
-  }, [profileId]);
+  }, [profile, loadMeshData, loadRadiusDispatches]);
 
   useEffect(() => {
-    if (!profileId) return;
+    if (!profile) return;
     const pollId = window.setInterval(() => {
-      void loadMeshDataRef.current();
-      void loadRadiusDispatchesRef.current();
+      void loadMeshData();
+      void loadRadiusDispatches();
     }, 3000);
     return () => window.clearInterval(pollId);
-  }, [profileId]);
+  }, [loadMeshData, loadRadiusDispatches, profile]);
 
   const activeAssignedIncident = useMemo(
     () =>
@@ -434,9 +369,7 @@ export default function ResponderPortalPage() {
       : null);
   const assignedEtaSeconds =
     drivingRoute.route?.durationSeconds ??
-    (assignedDistanceM !== null
-      ? estimateEtaSeconds(assignedDistanceM, DRIVING_SPEED_MPS)
-      : null);
+    (assignedDistanceM !== null ? estimateEtaSeconds(assignedDistanceM) : null);
 
   const displayedTriageGuidance = triageGuidance ?? activeAssignedIncident?.triage_notes ?? null;
   const certificateIncident = activeAssignedIncident ?? recentlyClosedIncident;
@@ -447,18 +380,11 @@ export default function ResponderPortalPage() {
         ? Boolean(profile.bls_certification_id)
         : false;
 
-  // Real GPS Watch streaming to Supabase profile & active assigned incident.
-  // Keyed on the incident id (not the object, which is replaced on every poll) so the
-  // watch isn't torn down and re-registered constantly; writes are throttled because each
-  // one echoes back through realtime and triggers a reload.
-  const activeAssignedIncidentId = activeAssignedIncident?.id ?? null;
-  const lastLocationWriteRef = useRef<{ at: number; lat: number; lng: number } | null>(null);
+  // Real GPS Watch streaming to Supabase profile & active assigned incident
   useEffect(() => {
-    if (!isOnline || !profileId || typeof navigator === 'undefined' || !navigator.geolocation) {
+    if (!isOnline || !profile || typeof navigator === 'undefined' || !navigator.geolocation) {
       return;
     }
-    // Write the first fix immediately for a newly assigned incident.
-    lastLocationWriteRef.current = null;
 
     const watchId = navigator.geolocation.watchPosition(
       async (pos) => {
@@ -474,20 +400,9 @@ export default function ResponderPortalPage() {
         });
 
         const supabase = getSupabaseBrowserClient();
-        if (!supabase || demoEvaluatorAccess) return;
+        if (!supabase) return;
 
-        const now = Date.now();
-        const last = lastLocationWriteRef.current;
-        if (
-          last &&
-          now - last.at < LOCATION_WRITE_INTERVAL_MS &&
-          haversineMeters(last.lat, last.lng, lat, lng) < LOCATION_WRITE_MIN_MOVE_M
-        ) {
-          return;
-        }
-        lastLocationWriteRef.current = { at: now, lat, lng };
-
-        const nowIso = new Date(now).toISOString();
+        const nowIso = new Date().toISOString();
         await supabase
           .from('profiles')
           .update({
@@ -496,9 +411,9 @@ export default function ResponderPortalPage() {
             current_geohash: geohash,
             last_location_at: nowIso,
           })
-          .eq('id', profileId);
+          .eq('id', profile.id);
 
-        if (activeAssignedIncidentId) {
+        if (activeAssignedIncident) {
           await supabase
             .from('incidents')
             .update({
@@ -506,8 +421,7 @@ export default function ResponderPortalPage() {
               responder_lng: lng,
               responder_updated_at: nowIso,
             })
-            .eq('id', activeAssignedIncidentId)
-            .eq('responder_id', profileId);
+            .eq('id', activeAssignedIncident.id);
         }
       },
       (err) => {
@@ -519,15 +433,11 @@ export default function ResponderPortalPage() {
     return () => {
       navigator.geolocation.clearWatch(watchId);
     };
-  }, [isOnline, profileId, activeAssignedIncidentId, demoEvaluatorAccess]);
+  }, [isOnline, profile, activeAssignedIncident]);
 
   const handleToggleAvailability = async () => {
     const supabase = getSupabaseBrowserClient();
     if (!supabase || !profile) return;
-    if (demoEvaluatorAccess) {
-      setActionNotice('Demo preview: availability is not saved to a live responder profile.');
-      return;
-    }
 
     const next = !isOnline;
     const { error } = await supabase
@@ -545,10 +455,6 @@ export default function ResponderPortalPage() {
   const handleAcceptDispatch = async (incident: Incident) => {
     const supabase = getSupabaseBrowserClient();
     if (!supabase || !profile) return;
-    if (activeAssignedIncident) {
-      setActionNotice('Close your current assigned incident before accepting another dispatch.');
-      return;
-    }
 
     const nowIso = new Date().toISOString();
     const credentialId =
@@ -562,7 +468,29 @@ export default function ResponderPortalPage() {
       return;
     }
 
-    const claim: Partial<Omit<Incident, 'triage_notes'>> = {
+    const { error } = await supabase
+      .from('incidents')
+      .update({
+        status: 'DISPATCHED',
+        responder_id: profile.id,
+        responder_name: profile.full_name,
+        responder_tier: profile.responder_tier,
+        responder_credential_id: credentialId,
+        responder_lat: responderCoords?.lat ?? profile.current_lat,
+        responder_lng: responderCoords?.lng ?? profile.current_lng,
+        responder_updated_at: nowIso,
+        accepted_at: nowIso,
+      })
+      .eq('id', incident.id)
+      .eq('status', 'ACTIVE')
+      .is('responder_id', null);
+
+    if (error) {
+      setActionNotice(`Unable to claim dispatch: ${error.message}`);
+      return;
+    }
+
+    updateLocalDemoIncident(incident.id, {
       status: 'DISPATCHED',
       responder_id: profile.id,
       responder_name: profile.full_name,
@@ -572,53 +500,7 @@ export default function ResponderPortalPage() {
       responder_lng: responderCoords?.lng ?? profile.current_lng,
       responder_updated_at: nowIso,
       accepted_at: nowIso,
-    };
-
-    // Simulated incidents that only exist on this device are updated locally.
-    if (!isLocalOnlyDemoIncident(incident.id)) {
-      if (demoEvaluatorAccess) {
-        setActionNotice('Demo preview can only accept simulated incidents.');
-        return;
-      }
-
-      const { data: openRows, error: openError } = await supabase
-        .from('incidents')
-        .select('id')
-        .eq('responder_id', profile.id)
-        .in('status', OPEN_ASSIGNED_STATUSES)
-        .limit(1);
-      if (openError) {
-        setActionNotice(`Unable to check your current assignment: ${openError.message}`);
-        return;
-      }
-      if (openRows && openRows.length > 0) {
-        setActionNotice('You already have an open assigned incident. Close it before accepting another.');
-        await loadMeshData();
-        return;
-      }
-
-      const { data: claimedRows, error } = await supabase
-        .from('incidents')
-        .update(claim)
-        .eq('id', incident.id)
-        .eq('status', 'ACTIVE')
-        .is('responder_id', null)
-        .select('id');
-
-      if (error) {
-        setActionNotice(`Unable to claim dispatch: ${error.message}`);
-        return;
-      }
-      if (!claimedRows || claimedRows.length === 0) {
-        setActionNotice(
-          'This dispatch was already claimed by another responder. The queue has been refreshed.'
-        );
-        await loadMeshData();
-        return;
-      }
-    }
-
-    updateLocalDemoIncident(incident.id, claim);
+    });
     setActionNotice(
       'Dispatch accepted and assigned to your responder account.'
     );
@@ -628,8 +510,6 @@ export default function ResponderPortalPage() {
   const handleTransitionStatus = async (incident: Incident, nextStatus: IncidentStatus) => {
     const supabase = getSupabaseBrowserClient();
     if (!supabase) return;
-    // Forward-only lifecycle.
-    if (INCIDENT_STATUS_RANK[nextStatus] <= INCIDENT_STATUS_RANK[incident.status]) return;
 
     const nowIso = new Date().toISOString();
     const updates: Record<string, unknown> = { status: nextStatus };
@@ -641,26 +521,10 @@ export default function ResponderPortalPage() {
       updates.ephemeral_key_revoked_at = nowIso;
     }
 
-    if (!isLocalOnlyDemoIncident(incident.id)) {
-      if (demoEvaluatorAccess) {
-        setActionNotice('Demo preview can only update simulated incidents.');
-        return;
-      }
-      const { data: changedRows, error } = await supabase
-        .from('incidents')
-        .update(updates)
-        .eq('id', incident.id)
-        .eq('status', incident.status)
-        .select('id');
-      if (error) {
-        setActionNotice(error.message);
-        return;
-      }
-      if (!changedRows || changedRows.length === 0) {
-        setActionNotice('This incident changed on another device. The live status has been refreshed.');
-        await loadMeshData();
-        return;
-      }
+    const { error } = await supabase.from('incidents').update(updates).eq('id', incident.id);
+    if (error) {
+      setActionNotice(error.message);
+      return;
     }
     updateLocalDemoIncident(incident.id, {
       status: nextStatus,
@@ -694,41 +558,6 @@ export default function ResponderPortalPage() {
       return;
     }
 
-    if (demoEvaluatorAccess && !item.alert.citizen_id.startsWith('demo:')) {
-      setActionNotice('Demo preview can only update demo alerts.');
-      return;
-    }
-    if (DISPATCH_STATUS_RANK[nextStatus] <= DISPATCH_STATUS_RANK[item.dispatch.status]) return;
-
-    // Claim the alert first so only one unit can accept it.
-    if (nextStatus === 'accepted') {
-      const { data: claimedAlert, error: claimError } = await supabase
-        .from('alerts')
-        .update({ status: 'accepted' })
-        .eq('id', item.alert.id)
-        .in('status', CLAIMABLE_ALERT_STATUSES)
-        .select('id');
-      if (claimError) {
-        setActionNotice(`Could not accept this alert: ${claimError.message}`);
-        return;
-      }
-      if (!claimedAlert || claimedAlert.length === 0) {
-        setActionNotice('Another unit already accepted this alert. The queue has been refreshed.');
-        await loadRadiusDispatches();
-        return;
-      }
-    }
-    const releaseAlertClaim = async () => {
-      if (nextStatus !== 'accepted') return;
-      await supabase
-        .from('alerts')
-        .update({
-          status: CLAIMABLE_ALERT_STATUSES.includes(item.alert.status) ? item.alert.status : 'active',
-        })
-        .eq('id', item.alert.id)
-        .eq('status', 'accepted');
-    };
-
     const now = new Date().toISOString();
     const { data: updatedDispatch, error: dispatchError } = await supabase
       .from('alert_dispatches')
@@ -741,26 +570,19 @@ export default function ResponderPortalPage() {
       .select('*')
       .maybeSingle();
     if (dispatchError) {
-      await releaseAlertClaim();
       setActionNotice(`Could not update responder dispatch: ${dispatchError.message}`);
       return;
     }
     if (!updatedDispatch) {
-      await releaseAlertClaim();
       setActionNotice('This dispatch changed on another device. The live status has been refreshed.');
       await loadRadiusDispatches();
       return;
     }
 
-    // Only move the alert forward (resolved is terminal); 'accepted' was set above.
-    const { error: alertError } =
-      nextStatus === 'accepted'
-        ? { error: null }
-        : await supabase
-            .from('alerts')
-            .update({ status: nextStatus })
-            .eq('id', item.alert.id)
-            .in('status', alertStatusesBefore(nextStatus));
+    const { error: alertError } = await supabase
+      .from('alerts')
+      .update({ status: nextStatus })
+      .eq('id', item.alert.id);
     if (alertError) {
       setActionNotice(
         `Dispatch updated, but alert status could not be synchronized: ${alertError.message}`
@@ -797,27 +619,11 @@ export default function ResponderPortalPage() {
 
       setTriageGuidance(json.guidance);
       const supabase = getSupabaseBrowserClient();
-      if (supabase && !demoEvaluatorAccess) {
-        // triage_notes also carries other keys (greenCorridor, demo markers): re-read the
-        // latest value and merge instead of replacing the whole column.
-        const { data: latest, error: readError } = await supabase
+      if (supabase) {
+        await supabase
           .from('incidents')
-          .select('triage_notes')
-          .eq('id', incident.id)
-          .maybeSingle();
-        if (readError) {
-          setTriageNotice(`Guidance generated but not saved: ${readError.message}`);
-          return;
-        }
-        const existingNotes =
-          latest?.triage_notes && typeof latest.triage_notes === 'object'
-            ? (latest.triage_notes as Record<string, unknown>)
-            : {};
-        const { error: writeError } = await supabase
-          .from('incidents')
-          .update({ triage_notes: { ...existingNotes, ...json.guidance } })
+          .update({ triage_notes: json.guidance })
           .eq('id', incident.id);
-        if (writeError) setTriageNotice(`Guidance generated but not saved: ${writeError.message}`);
       }
     } catch (err) {
       setTriageNotice(err instanceof Error ? err.message : 'Failed to request AI triage.');
@@ -1051,24 +857,13 @@ export default function ResponderPortalPage() {
     return [];
   }, [activeAlerts, activeAssignedIncident, mapMarkers]);
 
-  // Memoized so the map doesn't redraw its overlays on every render.
-  const dispatchConnector = useMemo(
-    () =>
-      responderMapPosition && latestRadiusAlert
-        ? ([
-            [responderMapPosition.lat, responderMapPosition.lng],
-            [latestRadiusAlert.alert.lat, latestRadiusAlert.alert.lng],
-          ] as Array<[number, number]>)
-        : null,
-    [responderMapPosition, latestRadiusAlert]
-  );
-  const radiusCircle = useMemo(
-    () =>
-      responderMapPosition
-        ? { lat: responderMapPosition.lat, lng: responderMapPosition.lng, radiusMeters: 2000 }
-        : null,
-    [responderMapPosition]
-  );
+  const dispatchConnector =
+    responderMapPosition && latestRadiusAlert
+      ? [
+          [responderMapPosition.lat, responderMapPosition.lng],
+          [latestRadiusAlert.alert.lat, latestRadiusAlert.alert.lng],
+        ] as Array<[number, number]>
+      : null;
 
   if (!authorized) {
     return (
@@ -1121,15 +916,6 @@ export default function ResponderPortalPage() {
               <h1 className="mt-1 text-xl font-extrabold text-white sm:text-2xl">
                 {profile?.full_name || 'Responder Dispatch Console'}
               </h1>
-              {demoEvaluatorAccess && (
-                <div className="mt-2 space-y-1">
-                  <DemoEvaluatorBadge active />
-                  <p className="text-[11px] text-amber-200/80">
-                    Demo preview: only simulated incidents and demo alerts are shown. Live
-                    incidents, alerts and dispatches are not shown or changed.
-                  </p>
-                </div>
-              )}
               <div className="mt-1 flex flex-wrap items-center gap-3 font-mono text-xs text-slate-400">
                 <span>
                   Tier:{' '}
@@ -1349,14 +1135,7 @@ export default function ResponderPortalPage() {
                     Open citizen location in Google Maps
                   </a>
                   <div className="mt-4 flex flex-wrap gap-2">
-                    {dispatch.status === 'notified' &&
-                      !CLAIMABLE_ALERT_STATUSES.includes(alert.status) && (
-                        <span className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-400">
-                          Accepted by another unit
-                        </span>
-                      )}
-                    {dispatch.status === 'notified' &&
-                      CLAIMABLE_ALERT_STATUSES.includes(alert.status) && (
+                    {dispatch.status === 'notified' && (
                       <button
                         type="button"
                         onClick={() =>
@@ -1648,7 +1427,7 @@ export default function ResponderPortalPage() {
                       <div className="text-right font-mono text-xs text-emerald-300">
                         <div>{formatDistance(distM)}</div>
                         <div className="text-[10px] text-slate-400">
-                          ETA {formatEta(estimateEtaSeconds(distM, DRIVING_SPEED_MPS))}
+                          ETA {formatEta(estimateEtaSeconds(distM))}
                         </div>
                       </div>
                     )}
@@ -1690,7 +1469,15 @@ export default function ResponderPortalPage() {
               center={mapCenter}
               markers={mapMarkers}
               boundsMarkers={mapBoundsMarkers}
-              radiusCircle={radiusCircle}
+              radiusCircle={
+                responderMapPosition
+                  ? {
+                      lat: responderMapPosition.lat,
+                      lng: responderMapPosition.lng,
+                      radiusMeters: 2000,
+                    }
+                  : null
+              }
               routeLine={dispatchConnector ?? drivingRoute.route?.coordinates ?? null}
               routeLineDashed={Boolean(dispatchConnector)}
               heightClassName="h-[440px]"

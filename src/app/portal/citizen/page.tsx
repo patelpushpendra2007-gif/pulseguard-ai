@@ -325,11 +325,7 @@ export default function CitizenPortalPage() {
       return;
     }
 
-    const [
-      { data: incRows, error: incError },
-      { data: closedRows, error: closedError },
-      { data: aedRows, error: aedError },
-    ] = await Promise.all([
+    const [{ data: incRows }, { data: closedRows }, { data: aedRows }] = await Promise.all([
       supabase
         .from('incidents')
         .select('*')
@@ -352,10 +348,6 @@ export default function CitizenPortalPage() {
         .eq('node_type', 'PULSEBOX_AED')
         .eq('status', 'ONLINE'),
     ]);
-
-    // A failed poll (offline, timeout) says nothing about the incident: keep what is shown
-    // rather than clearing the active incident, its SMS failover frame and the CPR guide.
-    if (incError || closedError || aedError || !navigator.onLine) return;
 
     const persistedCurrent = incRows?.[0] as Incident | undefined;
     const currentInc =
@@ -588,7 +580,6 @@ export default function CitizenPortalPage() {
             radiusKm?: number;
             dispatches?: AlertDispatch[];
             error?: string;
-            warning?: string;
           };
           if (!response.ok || !result.alert) {
             throw new Error(result.error || 'The 2 km responder dispatch could not be completed.');
@@ -603,9 +594,7 @@ export default function CitizenPortalPage() {
           }
           radiusDispatchSummary = `Alert ${result.alert.id} dispatched to ${
             result.totalNotified ?? 0
-          } responder(s) within ${result.radiusKm ?? 2} km.${
-            result.warning ? ` ${result.warning}` : ''
-          }`;
+          } responder(s) within ${result.radiusKm ?? 2} km.`;
         } catch (error) {
           radiusDispatchError =
             error instanceof DOMException && error.name === 'TimeoutError'
@@ -668,10 +657,7 @@ export default function CitizenPortalPage() {
           }`
         );
 
-        // Idempotency key: a queued retry of this SOS can never create a second incident.
-        const clientRef = `sos-${crypto.randomUUID()}`;
         const incidentRow = {
-          client_ref: clientRef,
           victim_id: profile.id,
           victim_name: profile.full_name,
           victim_blood_group: profile.blood_group,
@@ -718,7 +704,7 @@ export default function CitizenPortalPage() {
         const supabase = getSupabaseBrowserClient();
         if (!navigator.onLine || !supabase) {
           await enqueueOfflineSos({
-            localId: clientRef,
+            localId: `sos-${Date.now()}`,
             createdAt: new Date().toISOString(),
             synced: false,
             supabaseUrl: `${window.location.origin}/supabase-proxy`,
@@ -744,7 +730,7 @@ export default function CitizenPortalPage() {
 
         if (insErr) {
           await enqueueOfflineSos({
-            localId: clientRef,
+            localId: `sos-${Date.now()}`,
             createdAt: new Date().toISOString(),
             synced: false,
             supabaseUrl: `${window.location.origin}/supabase-proxy`,
@@ -775,8 +761,17 @@ export default function CitizenPortalPage() {
         }).catch(() => null);
 
         if (mailRes && mailRes.ok) {
-          // /api/dispatch/notify records email_notified itself.
           const mailJson = (await mailRes.json()) as { sent?: boolean; message?: string };
+          if (mailJson.sent) {
+            const { error: notifyUpdateError } = await supabase
+              .from('incidents')
+              .update({ email_notified: true })
+              .eq('id', created.id);
+            if (notifyUpdateError) {
+              setDispatchNotice(notifyUpdateError.message);
+              return;
+            }
+          }
           setDispatchNotice(
             mailJson.sent
               ? `${radiusDispatchSummary} Code Blue (${triggerType}) + Resend email alert sent to ${profile.emergency_contact_email}.${radiusDispatchError ? ` 2 km dispatch failed: ${radiusDispatchError}` : ''}`
@@ -809,13 +804,6 @@ export default function CitizenPortalPage() {
     ]
   );
 
-  // The dispatch callback changes whenever telemetry/GPS change (~60 Hz with sensors on).
-  // Timers read it through a ref so they are not cleared and restarted on every sample.
-  const executeCodeBlueDispatchRef = useRef(executeCodeBlueDispatch);
-  useEffect(() => {
-    executeCodeBlueDispatchRef.current = executeCodeBlueDispatch;
-  }, [executeCodeBlueDispatch]);
-
   // Real 5-Second Cancelable Haptic Countdown for autonomous triggers
   const launchHapticCountdown = useCallback(
     (triggerType: TriggerType, reason: string) => {
@@ -829,21 +817,6 @@ export default function CitizenPortalPage() {
     [countdown, activeIncident, dispatching, playCountdownBeep]
   );
 
-  // Stable entry points for sensors/effects, so they don't restart when the guard state changes.
-  const launchHapticCountdownRef = useRef(launchHapticCountdown);
-  useEffect(() => {
-    launchHapticCountdownRef.current = launchHapticCountdown;
-  }, [launchHapticCountdown]);
-  const triggerHapticCountdown = useCallback(
-    (triggerType: TriggerType, reason: string) =>
-      launchHapticCountdownRef.current(triggerType, reason),
-    []
-  );
-  const handleSafeWordTriggered = useCallback(
-    (reason: string) => launchHapticCountdownRef.current('SAFEWORD_VOICE', reason),
-    []
-  );
-
   useEffect(() => {
     if (!demoMode || demoSpikeTriggered) return;
     let sampleIndex = 0;
@@ -855,7 +828,7 @@ export default function CitizenPortalPage() {
 
       if (sampleIndex === 5) {
         setDemoSpikeTriggered(true);
-        triggerHapticCountdown(
+        launchHapticCountdown(
           'PPG_BIOMETRIC_DISTRESS',
           'Demo wearable spike detected: heart rate reached 152 BPM.'
         );
@@ -863,7 +836,7 @@ export default function CitizenPortalPage() {
     }, 450);
 
     return () => window.clearInterval(intervalId);
-  }, [demoMode, demoSpikeTriggered, triggerHapticCountdown]);
+  }, [demoMode, demoSpikeTriggered, launchHapticCountdown]);
 
   useEffect(() => {
     if (!countdown) return;
@@ -872,7 +845,7 @@ export default function CitizenPortalPage() {
     const timer = setTimeout(() => {
       if (secondsLeft <= 1) {
         setCountdown(null);
-        void executeCodeBlueDispatchRef.current(triggerType, reason);
+        void executeCodeBlueDispatch(triggerType, reason);
         return;
       }
       playCountdownBeep();
@@ -885,7 +858,7 @@ export default function CitizenPortalPage() {
     }, 1000);
 
     return () => clearTimeout(timer);
-  }, [countdown, playCountdownBeep]);
+  }, [countdown, executeCodeBlueDispatch, playCountdownBeep]);
 
   const handleCloseActiveIncident = async () => {
     const supabase = getSupabaseBrowserClient();
@@ -1553,11 +1526,10 @@ export default function CitizenPortalPage() {
 
         {profile && (
           <MedicalQrCard
-            // Saved values only: unsaved edits in the forms below must not overwrite the card.
-            bloodGroup={profile.blood_group ?? ''}
-            allergies={profile.allergies ?? ''}
-            chronicConditions={profile.medical_conditions ?? ''}
-            icePhone={profile.emergency_contact_phone ?? ''}
+            bloodGroup={bloodGroup || null}
+            allergies={allergies || null}
+            chronicConditions={medicalConditions || null}
+            icePhone={emPhone || null}
             onSave={handleSaveQrMedicalProfile}
           />
         )}
@@ -1808,7 +1780,7 @@ export default function CitizenPortalPage() {
           savedSafewordHash={profile?.safeword_hash ?? null}
           savedSafewordWordCount={profile?.safeword_word_count ?? 2}
           onSaveSafewordHash={handleSaveSafewordHash}
-          onSafeWordTriggered={handleSafeWordTriggered}
+          onSafeWordTriggered={(reason) => launchHapticCountdown('SAFEWORD_VOICE', reason)}
         />
 
         <BiometricCrashPanel
@@ -1817,7 +1789,7 @@ export default function CitizenPortalPage() {
           baselineRmssdMs={profile?.baseline_rmssd_ms ?? null}
           onCalibrateBaseline={handleCalibrateBaseline}
           onTelemetryChange={setLiveTelemetry}
-          onAutonomousTrigger={triggerHapticCountdown}
+          onAutonomousTrigger={launchHapticCountdown}
         />
 
         {/* Tier 3 Offline 64-Byte SMS Failover & BLE Mesh Console */}
