@@ -7,6 +7,7 @@ import type { ConfigHealthStatus } from '@/types/pulseguard';
 export default function SystemConfigBanner() {
   const [status, setStatus] = useState<ConfigHealthStatus | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [databaseDown, setDatabaseDown] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -16,10 +17,31 @@ export default function SystemConfigBanner() {
         if (active && data) setStatus(data);
       })
       .catch(() => undefined);
+    // Only an explicit answer counts: a failed request here may just mean this device is offline.
+    fetch('/api/health/db', { cache: 'no-store' })
+      .then((res) => (res.ok || res.status === 503 ? res.json() : null))
+      .then((data: { databaseReachable?: boolean } | null) => {
+        if (active && data) setDatabaseDown(data.databaseReachable === false);
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
     };
   }, []);
+
+  if (databaseDown) {
+    return (
+      <div role="alert" className="border-b border-red-500/40 bg-red-950/60 text-red-100">
+        <div className="mx-auto flex max-w-7xl items-center gap-2 px-4 py-2.5 text-xs sm:px-6 sm:text-sm">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-red-400" />
+          <span>
+            <strong>Live service unavailable.</strong> Sign-in and SOS alerts may not work right now.
+            In an emergency, call 112.
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   if (!status) return null;
 

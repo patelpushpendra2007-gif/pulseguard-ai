@@ -51,6 +51,7 @@ import {
   haversineMeters,
 } from '@/lib/geohash';
 import { enqueueOfflineSos } from '@/lib/offline/outbox';
+import { getEvaluatorHardwareNodes } from '@/lib/demo/evaluatorData';
 import {
   isDemoIncident,
   isResetDemoIncident,
@@ -111,6 +112,7 @@ export default function CitizenPortalPage() {
     profile,
     refreshProfile,
     authorized,
+    demoEvaluatorAccess,
     demoEvaluatorMode,
   } = usePortalAccess('citizen');
 
@@ -379,8 +381,13 @@ export default function CitizenPortalPage() {
       setLatestPayloadHash(null);
       setVerifiedUnpackPreview(null);
     }
-    setPulseBoxes((aedRows as HardwareNode[]) || []);
-  }, [powerState, profile]);
+    // Same synthetic AED the responder and command demos show.
+    setPulseBoxes(
+      demoEvaluatorAccess
+        ? getEvaluatorHardwareNodes().filter((node) => node.node_type === 'PULSEBOX_AED')
+        : (aedRows as HardwareNode[]) || []
+    );
+  }, [demoEvaluatorAccess, powerState, profile]);
 
   useEffect(() => subscribeDemoIncidents(() => void loadOperationalState()), [loadOperationalState]);
 

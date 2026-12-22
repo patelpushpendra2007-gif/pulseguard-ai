@@ -29,6 +29,7 @@ import { usePortalAccess } from '@/hooks/useSupabaseProfile';
 import { useDrivingRoute } from '@/hooks/useDrivingRoute';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { setDemoEvaluatorEnabled } from '@/lib/demo/evaluatorMode';
+import { isDemoResponderId } from '@/lib/demo/demoResponders';
 import type { AlertDispatch, DispatchStatus, RadiusAlert, ResponderUnit } from '@/lib/dispatch';
 import {
   isDemoIncident,
@@ -261,7 +262,11 @@ export default function ResponderPortalPage() {
       return;
     }
 
-    const units = (unitData || []) as ResponderUnit[];
+    // Demo alerts are dispatched only to demo units and real alerts only to real ones, so
+    // offer just the units that can receive alerts in this mode.
+    const units = ((unitData || []) as ResponderUnit[]).filter(
+      (unit) => isDemoResponderId(unit.id) === demoEvaluatorAccess
+    );
     const dispatches = (dispatchData || []) as AlertDispatch[];
     setResponderUnits(units);
     setSelectedResponderId((current) =>
@@ -308,7 +313,7 @@ export default function ResponderPortalPage() {
       // A resolved/cancelled alert leaves every unit's queue, even where that unit's
       // own dispatch row was never updated.
       if (CLOSED_ALERT_STATUSES.has(alert.status)) return [];
-      if (demoEvaluatorAccess && !alert.citizen_id.startsWith('demo:')) return [];
+      if (alert.citizen_id.startsWith('demo:') !== demoEvaluatorAccess) return [];
       return [{ dispatch, alert, responder }];
     });
 

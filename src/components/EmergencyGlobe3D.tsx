@@ -178,7 +178,7 @@ export default function EmergencyGlobe3D() {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 
     const resize = () => {
-      const { width, height } = container.getBoundingClientRect();
+      const { width, height } = canvas.getBoundingClientRect();
       const safeWidth = Math.max(1, width);
       const safeHeight = Math.max(1, height);
       camera.aspect = safeWidth / safeHeight;
@@ -188,7 +188,7 @@ export default function EmergencyGlobe3D() {
 
     resize();
     const resizeObserver = new ResizeObserver(resize);
-    resizeObserver.observe(container);
+    resizeObserver.observe(canvas);
 
     let dragging = false;
     let activePointer: number | null = null;
