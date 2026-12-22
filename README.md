@@ -1,6 +1,6 @@
 # PulseGuard AI — Production Edge Sentinel & Clinical Dispatch Mesh
 
-Zero-mock-data **Next.js App Router + TypeScript + Tailwind CSS** Progressive Web App (PWA) backed by **Supabase Auth, PostgreSQL, Row-Level Security (RLS), and Supabase Realtime**.
+**Next.js App Router + TypeScript + Tailwind CSS** Progressive Web App (PWA) backed by **Supabase Auth, PostgreSQL, Row-Level Security (RLS), and Supabase Realtime**.
 
 ## Architecture
 

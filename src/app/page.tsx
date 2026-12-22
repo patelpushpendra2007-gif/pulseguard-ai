@@ -192,7 +192,7 @@ export default function LandingPage() {
             <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] uppercase tracking-wider">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-red-500/40 bg-red-500/10 px-3 py-1 text-red-300">
                 <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                Zero Mock Data · Production Telemetry
+                Real Device Sensors · Demo Data Labelled
               </span>
               <span className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-3 py-1 text-cyan-300">
                 <Lock className="h-3.5 w-3.5 shrink-0" />
