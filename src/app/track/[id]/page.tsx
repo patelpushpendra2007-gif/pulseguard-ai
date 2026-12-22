@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { formatDistance, formatEta } from '@/lib/geohash';
@@ -15,7 +15,6 @@ interface DemoIncidentData {
   lng: number;
   responder_name: string;
   eta: string;
-  updated_at: string;
 }
 
 const DEMO_INCIDENT: DemoIncidentData = {
@@ -26,8 +25,12 @@ const DEMO_INCIDENT: DemoIncidentData = {
   lng: 75.0124,
   responder_name: 'CUJ-Samba Quick Response Unit 01',
   eta: '4 min 15 sec (1.4 km away)',
-  updated_at: new Date().toLocaleTimeString('en-IN'),
 };
+
+// The server and the browser load this module at different times (and time zones), so the
+// clock is shown only in the browser; rendering it on the server breaks hydration.
+const DEMO_LAST_PING = new Date().toLocaleTimeString('en-IN');
+const subscribeNever = () => () => undefined;
 
 // Shape returned by /api/track/[id] (coarse, family-safe data only).
 interface ActiveTrackingData {
@@ -242,6 +245,11 @@ function LiveTracking({ id }: { id: string }) {
 
 function DemoTracking({ id }: { id: string }) {
   const incident = { ...DEMO_INCIDENT, id };
+  const lastPing = useSyncExternalStore(
+    subscribeNever,
+    () => DEMO_LAST_PING,
+    () => '--:--:--'
+  );
   const mapUrl = `https://www.openstreetmap.org/export/embed.html?bbox=${incident.lng - 0.015}%2C${incident.lat - 0.01}%2C${incident.lng + 0.015}%2C${incident.lat + 0.01}&layer=mapnik&marker=${incident.lat}%2C${incident.lng}`;
 
   return (
@@ -271,7 +279,7 @@ function DemoTracking({ id }: { id: string }) {
       <div className="rounded-xl border border-slate-800 bg-slate-900/70 overflow-hidden">
         <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-800 text-xs text-slate-400">
           <span>Live GeoHash Beacon Map</span>
-          <span>Last Ping: {incident.updated_at}</span>
+          <span>Last Ping: {lastPing}</span>
         </div>
         <iframe
           title="Live Incident Location"
